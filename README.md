@@ -10,6 +10,8 @@
 <p align="center">
   KARA is a six-degree-of-freedom robot arm that integrates computer vision, robot kinematics, and voice recognition.
 
+</p>
+<p align="center">
   The system can either take voice commands or run through an automated procedure of picking up blocks.
 
   The design and basic kinematics are built upon Source Robotic's open-source Parol6 arm.
