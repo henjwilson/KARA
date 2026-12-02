@@ -1,2 +1,11 @@
+<h1 align="center">KARA</h1>
+
+<h3 align="center">Vision Guided Robotic Arm</h3>
+
+<p align="center">
+  University of Utah | Senior Project 2026
+</p>
+
+
+
 <img width="631" height="697" alt="Screenshot 2026-12-02 at 1 43 55 PM" src="https://github.com/user-attachments/assets/5e2db9fe-8961-435f-b82f-8e91604c8f72" />
-Start of readme
