@@ -13,7 +13,8 @@
 </p>
 <p align="center">
   The system can either take voice commands or run through an automated procedure of picking up blocks.
-
+  </p>
+<p align="center">
   The design and basic kinematics are built upon Source Robotic's open-source Parol6 arm.
 </p>
 <p align="center">
