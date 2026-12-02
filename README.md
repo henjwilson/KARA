@@ -18,5 +18,6 @@
   The design and basic kinematics are built upon Source Robotics' open-source Parol6 platform.
 </p>
 <p align="center">
-<img width="631" height="697" alt="Screenshot 2026-12-02 at 1 43 55 PM" src="https://github.com/user-attachments/assets/5e2db9fe-8961-435f-b82f-8e91604c8f72" />
+<img width="647" height="649" alt="Screenshot 2026-12-02 at 2 36 54 PM" src="https://github.com/user-attachments/assets/9ff7024e-2e36-4ac4-a169-b305eada107c" />
+
 </p>
