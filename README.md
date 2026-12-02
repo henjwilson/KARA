@@ -17,7 +17,40 @@
 <p align="center">
   The design and basic kinematics are built upon Source Robotics' open-source Parol6 platform.
 </p>
+
+
+
+<h3 align="center">System Architecture</h3>
 <p align="center">
 <img width="647" height="649" alt="Screenshot 2026-12-02 at 2 36 54 PM" src="https://github.com/user-attachments/assets/9ff7024e-2e36-4ac4-a169-b305eada107c" />
 
 </p>
+
+<h3 align="center">Key Features</h3>
+<p align="center">
+   •Graphical user interface
+</p>
+
+<p align="center">
+   • Six-degree-of-freedom arm
+</p>
+
+<p align="center">
+   •Speech recognition
+</p>
+
+<p align="center">
+   •Pneumatic gripper
+</p>
+
+<p align="center">
+   •Computer vision
+</p>
+
+
+<p align="center">
+   University of Utah | Senior Project 2026
+</p>
+
+
+<h3 align="center">Acknowledgements</h3>
