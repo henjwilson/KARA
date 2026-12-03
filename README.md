@@ -8,7 +8,7 @@
 
 <h3 align="center">Overview</h3>
 <p align="center">
-  KARA is a six-degree-of-freedom robot arm that integrates computer vision, robot kinematics, and voice recognition.
+  KARA is a six-degrees-of-freedom robot arm that integrates computer vision, robot kinematics, and voice recognition.
 
 </p>
 <p align="center">
