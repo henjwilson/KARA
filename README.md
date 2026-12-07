@@ -1,45 +1,30 @@
-# Waldo Commander
+# KARA
 
-A web interface for controlling robotic arms, currently tested with the [PAROL6](https://github.com/PCrnjak/PAROL6-Desktop-robot-arm) robot.
+KARA is a Python toolkit for operating and calibrating a PAROL6 robot arm, with camera based vision and a PySide6 desktop dashboard.
 
-https://github.com/user-attachments/assets/61c5aec4-9611-4f61-b1b0-35f25931e11e
+## Desktop dashboard
 
-- **Browser-based.** Control from any device on the network without being tethered to the arm.
-- **Python programs.** Write robot programs in Python with loops, math, and libraries. Built-in editor with auto-complete, live output, and step-through debugging.
-- **3D simulation.** Preview motion paths, check reachability, and scrub through the timeline — no physical robot needed.
-- **Teach by demonstration.** Control the robot live and record the motions as Python code.
-- **AI control (MCP).** A built-in [Model Context Protocol](https://modelcontextprotocol.io) server lets an LLM (Claude Code, Claude Desktop, …) read status, author and run programs, and drive the arm — with per-mode approval you control. See [AI Control (MCP)](https://jepson2k.github.io/Waldo-Commander/guides/mcp/).
-- **Backend-agnostic.** Robot-specific logic lives behind the [waldoctl](https://github.com/Jepson2k/waldoctl) abstraction layer. Other robots can be integrated by implementing the same interfaces — see the [Backend Development Guide](https://jepson2k.github.io/Waldo-Commander/guides/backend-development/).
-
-## Quick start
+Run the GUI from the repository root:
 
 ```bash
-git clone https://github.com/Jepson2k/Waldo-Commander.git
-cd Waldo-Commander
-pip install -e ".[parol6]"
-waldo-commander
+python launch_kara_gui.py
 ```
 
-Open the printed URL. No robot connected? The app auto-starts in simulator mode so you can explore.
+Install its UI dependency with `python -m pip install -r requirements-kara-gui.txt`. Camera processing and robot programs may need additional dependencies and hardware configuration. The dashboard includes Camera Station, vision and calibration workflows, seek/pickup controls, and robot operation pages. Keep the hardware emergency stop accessible whenever the robot is powered. Do not treat software stop as a hardware E-stop.
 
-For connecting hardware, platform-specific setup, and configuration, see [Getting Started](https://jepson2k.github.io/Waldo-Commander/getting-started/).
+The application is split between `gui/` (window, layout, navigation and feature tabs) and `core/` (shared camera, robot, vision, calibration, jogging and state logic). `OpenCV/` contains camera mapping and processing tools.
 
-## Links
+## Development
 
-- [Documentation](https://jepson2k.github.io/Waldo-Commander/)
-- [waldoctl](https://github.com/Jepson2k/waldoctl) — robot backend abstraction layer
-- [PAROL6 hardware](https://github.com/PCrnjak/PAROL6-Desktop-robot-arm)
+Install developer/test tools with `python -m pip install -r requirements-dev.txt`. Run checks with:
 
-## Safety
+```bash
+pytest
+ruff check .
+```
 
-- This software provides no safety guarantees and assumes no liability
-- User accepts full responsibility for robot operation
-- Simulator mode is not physics-accurate and does not guarantee repeatability on real hardware
-- The digital E-STOP is not a substitute for the hardware emergency stop
-- Incorrect kinematics calculations could result in sudden robotic movements
-- Keep clear of all moving parts during operation
+Use only offline or mocked tests for robot code; never run a movement program as a test. Calibration files under `OpenCV/` and measurements under `programs/` are operational data and must be preserved.
 
-## License
+### Dependencies
 
-[Apache-2.0](LICENSE). See [NOTICE](NOTICE) for the attribution notices
-redistributors must preserve.
+`requirements-kara-gui.txt` lists the GUI and runtime packages: PySide6 Essentials, headless OpenCV, NumPy, pyserial, pyusb, and the PAROL6 Python API (including its IK dependency). On macOS, install the `libusb` system library for USB exposure/focus controls (`brew install libusb`). Install `requirements-dev.txt` for pytest, pytest-qt, pytest-timeout, Ruff, and pre-commit. A physical camera and robot are optional for the desktop UI; use the simulator/mock-camera test fixtures for software checks.

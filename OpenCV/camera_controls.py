@@ -7,19 +7,25 @@ the camera. Settings stay on the camera until changed.
 from __future__ import annotations
 
 import array
+import ctypes.util
 import struct
+from pathlib import Path
 
 try:
     import usb.backend.libusb1
     import usb.core
     import usb.util
 except ImportError as exc:
-    raise SystemExit(
-        "Camera controls need pyusb. Install it with: "
-        "uv pip install --python .venv/bin/python pyusb"
+    raise ImportError(
+        "Camera controls need pyusb: python -m pip install -r requirements-kara-gui.txt"
     ) from exc
 
-LIBUSB_PATH = "/opt/homebrew/opt/libusb/lib/libusb-1.0.dylib"
+# Homebrew's libusb on Apple Silicon and on Intel Macs, tried when the
+# system search doesn't find it.
+LIBUSB_FALLBACKS = (
+    "/opt/homebrew/opt/libusb/lib/libusb-1.0.dylib",
+    "/usr/local/opt/libusb/lib/libusb-1.0.dylib",
+)
 C920_ID = (0x046D, 0x08E5)
 # UVC requests. wIndex is (unit << 8 | interface); the C920's camera terminal
 # is unit 1 on interface 0.
@@ -40,11 +46,9 @@ class CameraControls:
     """
 
     def __init__(self) -> None:
-        self._backend = usb.backend.libusb1.get_backend(
-            find_library=lambda _: LIBUSB_PATH
-        )
+        self._backend = usb.backend.libusb1.get_backend(find_library=_find_libusb)
         if self._backend is None:
-            raise OSError(f"libusb not found at {LIBUSB_PATH}; brew install libusb")
+            raise OSError("libusb not found; install it (macOS: brew install libusb)")
         for device in self._backend.enumerate_devices():
             descriptor = self._backend.get_device_descriptor(device)
             if (descriptor.idVendor, descriptor.idProduct) == C920_ID:
@@ -104,10 +108,16 @@ class CameraControls:
         self._backend.close_device(self._handle)
 
 
-def open_controls() -> CameraControls | None:
-    """The camera's controls, or None (and why) so callers can go without."""
+def _find_libusb(_name: str) -> str | None:
+    found = ctypes.util.find_library("usb-1.0")
+    if found:
+        return found
+    return next((path for path in LIBUSB_FALLBACKS if Path(path).is_file()), None)
+
+
+def open_controls() -> tuple[CameraControls | None, str]:
+    """The camera's controls, or None and why, so callers can go without."""
     try:
-        return CameraControls()
+        return CameraControls(), ""
     except (OSError, usb.core.USBError) as exc:
-        print(f"Exposure and focus controls unavailable: {exc}")
-        return None
+        return None, f"Exposure and focus controls unavailable: {exc}"

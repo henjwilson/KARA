@@ -1,17 +1,16 @@
 """Where the gripper reaches the table vertically with 90 degrees of yaw.
 
 The area is worked out in robot XY, so it belongs to the arm and the table
-height, not the camera. Building it takes minutes, so it is saved once:
-
-    .venv/bin/python OpenCV/reach_map.py
-
-and drawn through the current calibration, whose four markers tie the robot
-frame to the image. Rebuild it if the table height changes.
+height, not the camera. Building it takes minutes, so it is saved once (the
+Workspace category's Build reach map) and drawn through the current
+calibration, whose four markers tie the robot frame to the image. Rebuild it
+if the table height changes.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -27,7 +26,7 @@ Y_RANGE_MM = (-450.0, 450.0)
 MAX_RADIUS_MM = 560.0
 # Points must be at least this far inside the blue box.
 BOX_INSET_MM = 15.0
-# Must match the height the picks start from, in seek_yellow.py.
+# Must match the height seek's picks start from (its default safe height).
 SAFE_HEIGHT_MM = 50.0
 
 
@@ -35,7 +34,7 @@ def load_reach_mask(pixel_to_robot: np.ndarray, frame_size: tuple[int, int],
                     path: Path = REACH_MAP) -> np.ndarray | None:
     """Image mask of the area, or None (and why) if it hasn't been built."""
     if not path.is_file():
-        print("No reach map yet; build it with: .venv/bin/python OpenCV/reach_map.py")
+        print("No reach map yet; build it under Workspace > Build reach map.")
         return None
     with np.load(path) as saved:
         widths, x0, y0 = saved["widths"], float(saved["xs"][0]), float(saved["ys"][0])
@@ -107,7 +106,10 @@ def work_border(border: np.ndarray, extension: np.ndarray | None) -> np.ndarray:
     return cv2.convexHull(points.astype(np.float32))
 
 
-def build(calibration_path: Path, path: Path = REACH_MAP) -> None:
+def build(calibration_path: Path, path: Path = REACH_MAP,
+          should_stop: Callable[[], bool] | None = None) -> bool:
+    """Work the area out and save it; False, with nothing saved, if
+    ``should_stop`` asked to give up part way."""
     import parol6.PAROL6_ROBOT as PAROL6_ROBOT
 
     from placement import TOOL, TOOL_VARIANT, table_z, vertical_yaw_range
@@ -118,6 +120,9 @@ def build(calibration_path: Path, path: Path = REACH_MAP) -> None:
     ys = np.arange(Y_RANGE_MM[0], Y_RANGE_MM[1] + 1, SPACING_MM)
     widths = np.zeros((len(xs), len(ys)))
     for i, x in enumerate(xs):
+        if should_stop is not None and should_stop():
+            print("Reach map build stopped; the saved map is unchanged.")
+            return False
         for j, y in enumerate(ys):
             if np.hypot(x, y) <= MAX_RADIUS_MM:
                 table = table_z(z_plane, float(x), float(y))
@@ -126,9 +131,4 @@ def build(calibration_path: Path, path: Path = REACH_MAP) -> None:
     np.savez_compressed(path, xs=xs, ys=ys, widths=widths)
     area_cm2 = (widths >= MIN_YAW_DEG).sum() * SPACING_MM ** 2 / 100
     print(f"Saved {path}: {area_cm2:.0f} cm2 with {MIN_YAW_DEG} deg of vertical yaw.")
-
-
-if __name__ == "__main__":
-    from main import DEFAULT_CALIBRATION
-
-    build(DEFAULT_CALIBRATION)
+    return True

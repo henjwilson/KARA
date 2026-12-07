@@ -1,8 +1,9 @@
 """Gripper orientation planning and the drop-calibrate correction.
 
-Shared by ``programs/drop_calibrate.py`` (which places a block on a grid and
-logs where the camera saw it) and ``seek_yellow.py`` (which picks blocks up),
-so both reach the table with the same gripper orientations.
+Shared by drop calibration (``core/drop_calibration.py``, which places a
+block on a grid and logs where the camera saw it) and seek
+(``core/seek.py``, which picks blocks up), so both reach the table with the
+same gripper orientations.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from pinokin import se3_from_rpy, so3_rpy
 from cube_pose import CUBE_SIDE_MM
 from drop_pairs import carried_pairs, current_pairs
 
-HOST, PORT = "127.0.0.1", 5001
 TOOL, TOOL_VARIANT = "PNEUMATIC", "vertical"
 HOME_ANGLES = [90.0, -90.0, 180.0, 0.0, 0.0, 180.0]
 
@@ -38,9 +38,8 @@ GRIPPER_SETTLE_S = 0.7
 # In the pose readout (Rx, Ry, Rz) = (90, heading, 90) is the gripper
 # vertical, turned to that heading about the vertical axis.
 HEADING_STEP_DEG = 5
-# Every point must allow at least this range of Ry at Rx = 90; where it
-# doesn't, Rx is lowered in RX_STEP_DEG steps until it does.
-MIN_RY_FREEDOM_DEG = 45
+# Where no heading reaches the table vertically, Rx is lowered in RX_STEP_DEG
+# steps until one does.
 RX_STEP_DEG = 5
 MAX_RX_DECREASE_DEG = 60
 # The descent is checked to this far below the table, so the block can still
@@ -69,6 +68,10 @@ SMOOTHING_CHOICES = (0.0, 0.001, 0.01, 0.1, 1.0, 1e6)
 
 class GripperError(Exception):
     pass
+
+
+class CorrectionUnavailable(Exception):
+    """Too few drop-calibrate pairs to fit the correction."""
 
 
 def set_gripper(rbt: RobotClient, close: bool) -> None:
@@ -144,44 +147,6 @@ def _descent_start(x: float, y: float, top_z: float, bottom_z: float,
 def _orientation(rx_decrease: float, heading: float) -> np.ndarray:
     # Pose readout Rx = 90 - rx_decrease, Ry = heading, Rz = 90.
     return rot_x(-rx_decrease) @ rot_z(heading) @ TOUCH_ROTATION
-
-
-def plan_point(x: float, y: float, table: float, safe_height: float) -> Plan | None:
-    """Orientation for reaching the table at (x, y).
-
-    ``table`` is the TCP height at the table there. Uses Rx = 90 if some
-    window of at least MIN_RY_FREEDOM_DEG of headings (Ry) all reach it;
-    otherwise lowers Rx step by step until one does. Uses the middle of the
-    widest such window. Needs ``PAROL6_ROBOT.apply_tool`` called first.
-    """
-    top, bottom = table + safe_height, table - BELOW_TABLE_MM
-    headings = list(range(-180, 180, HEADING_STEP_DEG))
-    for rx_decrease in range(0, MAX_RX_DECREASE_DEG + 1, RX_STEP_DEG):
-        starts = {h: _descent_start(x, y, top, bottom, _orientation(rx_decrease, h))
-                  for h in headings}
-        ok = [starts[h] is not None for h in headings]
-        if all(ok):
-            run_start, run_length = 0, len(headings)
-        else:
-            # Longest circular run of reachable headings.
-            run_start = run_length = 0
-            first_gap = ok.index(False)
-            length = 0
-            for i in range(first_gap + 1, first_gap + 1 + len(headings)):
-                if ok[i % len(headings)]:
-                    length += 1
-                    if length > run_length:
-                        run_start, run_length = i - length + 1, length
-                else:
-                    length = 0
-        span = (run_length - 1) * HEADING_STEP_DEG
-        if run_length and span >= MIN_RY_FREEDOM_DEG:
-            middle = headings[(run_start + run_length // 2) % len(headings)]
-            low = headings[run_start % len(headings)]
-            return Plan(np.degrees(starts[middle]).tolist(),
-                        _orientation(rx_decrease, middle), rx_decrease,
-                        (low, low + span))
-    return None
 
 
 def heading_window(x: float, y: float, table: float, safe_height: float,
@@ -448,10 +413,10 @@ def load_drop_correction(calibration_path: Path, coords_csv: Path,
     camera, release, levels = camera[keep], release[keep], levels[keep]
     orientations = [orientations[i] for i in keep]
     if len(table) < MIN_DROP_PAIRS:
-        raise SystemExit(
+        raise CorrectionUnavailable(
             f"Found {len(table)} drop-calibrate pair(s) usable with the current "
-            f"camera calibration; need at least {MIN_DROP_PAIRS}. Run "
-            "programs/drop_calibrate.py first."
+            f"camera calibration; need at least {MIN_DROP_PAIRS}. Run Calibrate "
+            "Drop first."
         )
     return DropCorrection(camera, release, levels, release_rpy=orientations)
 

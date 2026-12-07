@@ -42,7 +42,7 @@ def marker_spots(data: dict) -> dict[tuple[float, float], list[float]]:
 def current_pairs(data: dict, coords_csv: Path) -> list[dict]:
     """Pairs in the CSV taken with this calibration's map.
 
-    drop_calibrate.py writes each pair as a ``robot`` row followed by a
+    Drop calibration writes each pair as a ``robot`` row followed by a
     ``camera`` row with the same timestamp, which is how its pairs are told
     apart from rows saved by hand.
     """

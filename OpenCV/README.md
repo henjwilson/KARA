@@ -1,26 +1,34 @@
 # Table vision → robot coordinates
 
-This program detects ArUco markers and colored blocks in a fixed camera view. It
-uses the known robot WRF coordinates of marker centers to calibrate a planar
-pixel-to-robot transform, then shows block positions in millimeters and a
-top-down virtual table map.
+The modules here turn the fixed camera's view into robot WRF coordinates. The
+KARA workstation (`launch_kara_gui.py`) runs them. Nothing here opens a window
+or talks to the arm by itself.
 
-## Install and calibrate
+| Module | What it does |
+|---|---|
+| `table_map.py` | ArUco detection, table calibration, refinement, block tracking |
+| `table_fit.py` | The marker-square fit behind calibration |
+| `cube_pose.py` | A 3D cube fitted to each block's outline: position, angle, stack level |
+| `util.py` | Color segmentation and block angles |
+| `drop_pairs.py` | Keeps drop-calibration pairs valid across recalibrations |
+| `placement.py` | Pick planning: IK, gripper heading, the drop correction |
+| `reach_map.py` | Which table pixels the arm can reach (`reach_map.npz`) |
+| `workspace.py` | Stack and tower bookkeeping |
+| `camera_controls.py` | UVC exposure and focus over USB |
 
-From the repository root:
+Data kept here: `table_calibration.json` (the active calibration, with the
+drop pairs it uses), `table_calibration.before_touch.json` (an older
+calibration kept for reference) and `reach_map.npz`. Rebuilding the reach map
+from the Workspace page first copies the old one to `reach_map.previous.npz`.
+Saved poses and drop-calibration rows go to `programs/cartesian_coords.csv`.
 
-```bash
-python3 -m venv OpenCV/venv
-source OpenCV/venv/bin/activate
-python -m pip install -r OpenCV/requirements.txt
-python OpenCV/main.py --calibrate --camera 0
-```
+## Calibrate the table
 
-Put ArUco markers **2, 5, 8, and 11** flat on the table and spread them around
-the work area. The default dictionary is `DICT_4X4_50`; change
-`--dictionary` if your markers use a different dictionary. In the camera
-window press **C** when all four IDs are visible. Their robot WRF coordinates
-are preset in `main.py` from the readings below, in millimeters:
+Put ArUco markers **2, 5, 8 and 11** flat on the table, spread around the work
+area. Open **Calibrate**, check the marker dictionary (default `4X4_50`) and
+that all four IDs show as visible, then press **Calibrate table** (or **T**
+twice). The robot WRF coordinates of the marker
+centers are `MARKER_ROBOT_COORDS_MM` in `table_map.py`, in millimeters:
 
 | ArUco ID | X | Y | Z |
 |---:|---:|---:|---:|
@@ -30,173 +38,132 @@ are preset in `main.py` from the readings below, in millimeters:
 | 11 | 215.268 | -261.558 | -8.832 |
 
 These were touched with the `PNEUMATIC` tool, `vertical` variant (the gripper
-all the programs select), with the tip held just above each marker. The table
-surface is taken to be `TOUCH_GAP_MM` (2 mm, in `main.py`) below them; a
-plane is fitted through the four heights because the table isn't level in
-robot coordinates.
+KARA selects when it connects), with the tip held just above each marker. The
+table surface is taken to be `TOUCH_GAP_MM` (2 mm) below them, and a plane is
+fitted through the four heights because the table isn't level in robot
+coordinates.
 
-The repeated readings for each point were averaged; each is the TCP touching
-the center of its marker. Seen from the camera, ID 8 is top-left, 11
-top-right, 5 bottom-right, and 2 bottom-left, so image-up is robot -Y and
-image-right is robot -X. Because these four points are nearly symmetric, the
-camera can't tell this pairing from its 180°-rotated twin; calibration prints
-a NOTE when that happens. If the robot goes to the opposite side of the table,
-the pairing is rotated: swap the coordinates of IDs 2 and 11 and of 5 and 8.
+Seen from the camera, ID 8 is top-left, 11 top-right, 5 bottom-right and 2
+bottom-left, so image-up is robot -Y and image-right is robot -X. The four
+points are nearly symmetric, so the camera can't tell this pairing from its
+180°-rotated twin, and calibration logs a NOTE when that happens. If the robot
+goes to the opposite side of the table, the pairing is rotated: swap the
+coordinates of IDs 2 and 11, and of 5 and 8.
 
 ### How calibration keeps the map realistic
 
-Pressing **C** averages the marker corners over 15 frames, then fits the
+Calibrating averages the marker corners over 15 frames, then fits the
 camera-to-robot mapping in two parts:
 
-- **Shape comes from the camera.** Every ArUco marker is a printed square of
-  the same size, so the mapping must turn all 16 detected corners into equal
+- **Shape comes from the camera.** Every marker is a printed square of the
+  same size, so the mapping must turn all 16 detected corners into equal
   squares. This fixes perspective, aspect ratio and skew without trusting the
   touched points' accuracy.
 - **Placement comes from the robot.** The touched centers only position,
   rotate and scale that shape (least squares), so touch errors average out
-  instead of stretching or shearing the map. Mirrored maps are rejected.
+  instead of stretching the map. Mirrored maps are rejected.
 - **Mixed-up IDs are caught.** All 24 ways of pairing the four IDs with the
-  four robot coordinates are tried. If another pairing fits far better than
-  `MARKER_ROBOT_COORDS_MM`, it prints which IDs look swapped and uses the
-  corrected pairing.
+  four coordinates are tried. If another pairing fits far better, the log says
+  which IDs look swapped and the corrected pairing is used.
 
-Calibration prints how far the camera puts each marker from its touched point,
-and the marker size it measured; compare that with a ruler. If you know the
-printed size, pass it for a slightly better fit, e.g. `--marker-size 19`. This
-is the black square only: a 4x4 marker printed with its usual one-cell white
-margin is 6/8 of the paper square (2.5 cm paper -> about 19 mm black). Both `main.py` and `seek_yellow.py` accept
-`--calibrate` and share the same `table_calibration.json`, and both warn if a
-marker has moved in the image since calibrating.
+The log shows how far the camera puts each marker from its touched point, and
+the marker size it measured; compare that with a ruler. If you know the
+printed size, set **Marker size** on the Calibrate page for a slightly
+better fit. This is the black square only: a 4x4 marker printed with its usual
+one-cell white margin is 6/8 of the paper square (2.5 cm paper gives about
+19 mm of black).
 
-The camera must remain fixed after calibration. Tracking must use the same
-camera resolution and marker dictionary. To use another camera or resolution,
-run calibration again with the same `--camera`, `--width`, and `--height`
-options you will use for tracking.
+The camera must stay fixed after calibrating, at the same resolution. The
+Calibrate page warns when a marker has moved in the image. To use another
+camera or resolution, calibrate again with it.
 
 ### Refine with blocks the robot touched
 
-After calibrating, the map can be corrected using blocks measured both ways.
-In `programs/cartesian_keyboard.py`, for each block (spread them over the
-board): press **Y** (camera saves the block's top center as a `camera` row),
-then jog the TCP to the block's top center and press **C** (a `robot` row).
-Or let the robot place the block itself: `programs/drop_calibrate.py` visits
-30 points, 20 in the green area sweeping a 90 deg range of gripper angles and
-10 outside it using whatever angles each can reach, with the block in the
-gripper. You hold Q / E to lower it to the table and J / L, I / K or U / O to
-turn the gripper, [ / ] set the speed, and Enter releases. It then homes, logs the camera and release positions with the angle
-measured, and picks the block back up for the next point. Running it again
-tests 30 new points, and a run you quit carries on where it stopped. Then run:
+The map can be corrected with blocks measured both ways. For each block,
+spread over the board, press **Y** (the camera saves the block's top center as
+a `camera` row). Then jog the TCP to that top center and press **C** (a
+`robot` row). **Refine mapping** on the Calibrate page pairs each camera row with the
+nearest robot row, fits a rotation, scale and shift taking camera XY onto
+robot XY, and folds it into `table_calibration.json`. It logs each pair's
+error before and after, plus the error on points left out of the fit, and
+refuses to save a correction that doesn't help. Only rows taken since the
+calibration last changed are used. Calibrating again starts over from the
+markers and drops any refinement.
 
-```bash
-.venv/bin/python OpenCV/main.py --refine
-```
+## Drop calibration
 
-Each camera row is paired with the nearest robot row, and a rotation + scale +
-shift taking camera XY onto robot XY is fitted and folded into
-`table_calibration.json`. It prints each pair's error before and after, plus
-the error on points left out of the fit (an honest estimate), and refuses to
-save a correction that doesn't help. Only camera rows taken since the
-calibration last changed are used, so to refine again, capture new pairs.
-Running `--calibrate` again starts over from the markers and drops any
-refinement.
+The **Cal. Drop** page lets the robot place a block itself. With a block in
+the gripper, press **Plan points** (or **M** twice): the points are planned
+first, with no motion. Then press **Run** (or **Enter**) to start. Thirty points are
+visited by default: 20 inside the markers sweeping a 90° range of gripper
+angles, and 10 outside them at whatever angles each can reach.
 
-## Track blocks
+At each point, hold **Q / E** to lower the block to the table, and
+**J / L**, **I / K** or **U / O** to turn the gripper. **[ / ]** set the
+speed, and **Enter** releases. The arm then homes, logs the camera and release
+positions with the measured angle, and picks the block back up for the next
+point. **S** skips a point, **H** homes, **V / B** open and close the gripper,
+and **Space** stops. Points already logged are not repeated, so running
+again tests new points and a stopped run carries on where it stopped.
 
-```bash
-python OpenCV/main.py --camera 0
-```
+**Level** sets the stacking height: at level 1 the block is released on one
+cube, which you place under the gripper at each point. Two pairs correct
+height as a whole, and eight also correct how it varies across the table.
 
-The camera window overlays marker IDs and detected colored blocks. The second
-window shows their calibrated robot WRF XY positions on a uniformly scaled
-millimeter grid. Yellow blocks are only detected inside the border formed by
-the four calibration markers (drawn in blue); `--border-margin` (default 30 px)
-lets a block center sit slightly outside it. Each block is fitted with a
-rotated rectangle, and regions that fill less than `--min-fill` (default 0.6)
-of their rectangle are ignored as non-rectangular.
-To suppress noise, regions smaller than `--min-area` (default 400 px) are
-ignored, and a block is only reported once it has been seen in
-`--confirm-frames` (default 3) consecutive frames at about the same spot.
-The camera overlay shows the number of detected blocks. Red, yellow, green and
-blue are all found, each with its angle on the table, and touching blocks are
-split apart. Picking and `drop_calibrate.py` still use yellow only.
+Pairs survive a recalibration. Each calibration stores the pairs with where
+its map put the four marker spots, and later maps are lined up with it through
+those spots (`drop_pairs.py`). This relies on the markers staying put. If they
+have moved more than 5 mm relative to each other, the pairs are skipped with a
+warning, and apply again once the markers are back and you recalibrate. If you
+move the markers for good, update `MARKER_ROBOT_COORDS_MM` and collect new
+pairs.
 
-Each block is a 3D cube fitted to its outline (`OpenCV/cube_pose.py`), giving
-position, angle and stack level at once. Lens distortion is about 1 px at the
-image edges and isn't modeled. `FOCAL_PX` and `CUBE_SIDE_MM` in that file are
-measured values; change `CUBE_SIDE_MM` for other blocks.
+## Detection
 
-The blue box runs from the markers out to the far edge of the area in
-`reach_map.py`, so blocks past the markers are found too. `drop_calibrate.py`
-stays inside the markers, so picks beyond them use an extrapolated correction.
-Press **P** to print current XYZ coordinates in the terminal; **Z** is
-estimated from the calibrated table-height plane. Press **Q** to quit.
+Red, yellow, green and blue blocks are found, each with its angle on the
+table, and touching blocks are split apart. Each block is a 3D cube fitted to
+its outline (`cube_pose.py`), which gives position, angle and stack level at
+once. `FOCAL_PX` and `CUBE_SIDE_MM` there are measured values; change
+`CUBE_SIDE_MM` for other blocks. Lens distortion is about 1 px at the image
+edges and isn't modeled.
 
-The camera sees a block's top and some of its sides. The top face, the
-brightest part of the yellow region when lit from above, is outlined and its
-center marked with a white dot. The reported XY is the table point directly
-below that center. The visible region is the top face plus its own copy
-shifted down to the bottom face, so the table point is found without knowing
-the block's height. If no top face stands out (e.g. glare), the outline is
-orange, labelled "no top face", and the lowest edge of the region is used
-instead. Accuracy depends on
-the marker coordinate mapping, camera stability, lighting, and blocks resting
-on the same plane as the markers. This program only reports coordinates; it
-does not send motion commands to the robot.
+Blocks are only detected inside the border drawn in blue. It runs from the
+markers out to the far edge of the reach map, so blocks past the markers are
+found too. The thresholds are on the Detection page:
 
-Useful options:
+- **Border margin** (30 px): how far outside the border a block's center may sit.
+- **Minimum fill** (0.6): regions filling less of their rotated rectangle are ignored.
+- **Minimum area** (400 px): smaller regions are noise.
 
-```bash
-python OpenCV/main.py --help
-python OpenCV/main.py --calibrate --camera 1 --dictionary 5X5_100
-python OpenCV/main.py --camera 1 --dictionary 5X5_100 --min-area 700 --confirm-frames 5
-```
+**Confirmation frames** (10, on the Seek/Pick page) is how many frames a block
+must be seen in about the same spot before it counts.
 
-## Pick up yellow blocks
+The reported XY is the table point under the center of the block's top face.
+The visible region is the top face plus its copy shifted down to the bottom
+face, so the table point is found without knowing the block's height.
+Accuracy depends on the calibration, camera stability, lighting, and blocks
+resting on the same plane as the markers.
 
-`seek_yellow.py` keeps watching for yellow blocks inside the ArUco border.
-When one has been seen steadily (`--confirm-frames`, default 10), the robot
-picks it up and drops it at home, then looks for the next block. The target
-XY is the median over those frames, using only frames where the block's top
-face was found; a block whose top face shows in fewer than half of them is
-labelled "no top face, waiting" and isn't picked until it does. Blocks it
-already tried are drawn grey and skipped until they are removed; out-of-reach
-blocks are skipped too. Press **Q** to stop.
+## Seek and pick up
 
-It relies on the pairs `programs/drop_calibrate.py` logged with the current
-camera calibration (at least 6; it refuses to start without them):
+**Start seek** on the Seek/Pick page (or **X**) watches for blocks of the chosen
+colors. When one has been seen steadily for the confirm frames, with a steady
+angle, the arm picks it up and lets it go at that color's drop (home, or a
+saved pose), then looks for the next block. **End seek gracefully** finishes the
+current block and stops; **Space** stops at once. Blocks already visited are skipped until
+they are removed, and out-of-reach blocks are skipped too. **Dry run** shows
+the plan without moving.
+
+Picking needs at least 6 drop-calibration pairs taken with the current
+calibration:
 
 - **Position:** a smoothed thin-plate spline maps the camera's XY onto where
   the robot actually released the block, which also absorbs the arm's own
-  positioning error. On start it prints the camera's average error before
-  and the error after, measured on pairs left out of the fit.
-- **Height:** the pick height is interpolated from the release heights, the
-  TCP heights at which the block sat on the table.
-- **Orientation:** the jaws turn to match the block's sides, read from the
-  camera (`plan_pick` in `OpenCV/placement.py`). The gripper stays vertical
-  where it can and tilts only as needed; a block that can't be reached at its
-  angle is skipped.
+  positioning error.
+- **Height:** the pick height is interpolated from the release heights.
+- **Orientation:** the jaws turn to match the block's sides (`plan_pick` in
+  `placement.py`). The gripper stays vertical where it can and tilts only as
+  needed; a block that can't be reached at its angle is skipped.
 
-Stacking heights get their own pairs: `programs/drop_calibrate.py --level 1`
-releases the block on one cube, which you place under the gripper at each
-point. Two pairs correct height as a whole; eight also correct how that varies
-across the table. Heights between are interpolated.
-
-Pairs survive a recalibration, so there's no need to collect them again when
-the camera moves. Each calibration stores the pairs with where its map put the
-four marker spots, and later maps are lined up with it through those spots
-(`OpenCV/drop_pairs.py`). This relies on the markers staying put on the table:
-if they have moved more than 5 mm relative to each other, the pairs are skipped
-with a warning, and apply again once the markers are back and you recalibrate.
-If you move the markers for good, update `MARKER_ROBOT_COORDS_MM` and collect
-new pairs.
-
-For each block the arm moves 50 mm above it, descends straight down, closes
-the gripper, lifts, homes, and opens the gripper to drop the block.
-
-It needs both `parol6` and OpenCV, so run it from the repo's `.venv` with
-`parol6-server` already running:
-
-```bash
-.venv/bin/python OpenCV/seek_yellow.py --camera 0
-.venv/bin/python OpenCV/seek_yellow.py --camera 0 --dry-run   # no robot motion
-```
+For each block the arm moves to the safe height above it, descends straight
+down, closes the gripper, lifts, and carries it to the drop.

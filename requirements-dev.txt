@@ -1,0 +1,6 @@
+-r requirements-kara-gui.txt
+pytest>=8
+pytest-qt>=4.4
+pytest-timeout>=2.3
+ruff
+pre-commit

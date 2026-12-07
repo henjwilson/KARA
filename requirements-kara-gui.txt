@@ -1,2 +1,10 @@
-# Desktop Qt user interface only. PAROL6 and camera dependencies are separate.
+# KARA workstation (Python 3.11 to 3.14). Install: python -m pip install -r requirements-kara-gui.txt
 PySide6-Essentials>=6.6,<7
+# Headless: the window is Qt, and OpenCV's own GUI bundle would clash with PySide6.
+opencv-python-headless>=4.8,<5
+numpy>=2.0,<2.5
+pyserial>=3.5
+# UVC exposure/focus control; also needs the libusb system library (macOS: brew install libusb).
+pyusb>=1.2
+# PAROL6 controller, client and IK (brings pinokin, its IK solver).
+parol6 @ git+https://github.com/PCrnjak/PAROL6-python-API.git@v0.7.0
