@@ -82,7 +82,7 @@ class MainPage(Page):
         row.addStretch()
         add_wide(grid, row)
 
-        grid = self.section("Keys  (click the camera view if a box has the keyboard)")
+        grid = self.section("Keyboard shortcuts", advanced=True)
         add_wide(grid, label(SHORTCUTS, "value"), 0)
         self.finish()
 

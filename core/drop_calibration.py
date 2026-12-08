@@ -3,17 +3,15 @@
 Each run makes the drops it hasn't logged yet, so running it again adds new
 ones, and a run that was stopped carries on where it stopped. Every spot is
 dropped at 3 gripper headings in a row, since the arm's error changes with
-heading. Two in three spots are in the green area of the reach map, dropped
-at the heading seek turns the gripper around there and 30 deg either side.
-The rest are outside it, spread over whatever headings each can reach,
-tilted only if it reaches no other way.
+heading. Every point is in the green area of the reach map, dropped at the
+heading seek turns the gripper around there and 30 deg either side.
 
 For each point the arm comes down to the stop height above the table; the
 user lowers the block by hand until it just touches (Q / E, turning with
 J / L, I / K, U / O) and releases it (Enter). The arm lets go, lifts
 straight up and homes out of view, the camera measures the block, and the
 release pose and the camera position are logged as a pair. Then the arm
-grips the block again and homes.
+goes straight to the next point without picking the block back up.
 
 Everything runs as jobs on the robot worker with the station's own camera.
 """
@@ -21,18 +19,22 @@ Everything runs as jobs on the robot worker with the station's own camera.
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import math
 import queue
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 import core  # noqa: F401  (puts OpenCV/ on the import path)
 from core.calibration import append_rows, timestamp
+from core.drop_profiles import DropProfiles
 from core.jogging import (
     ANGULAR_MAX_DEG_S,
     JOG_DURATION,
@@ -45,7 +47,7 @@ from core.jogging import (
 from core.robot import HOME_TIMEOUT_S, ROBOT_ERRORS, Aborted, RobotWorker
 from core.settings import DataPaths, DropCalSettings
 from core.vision import Measurement
-from cube_pose import CUBE_SIDE_MM
+from cube_pose import CUBE_SIDE_MM, FOCAL_PX
 from pinokin import se3_from_rpy
 from placement import (
     HEADING_STEP_DEG,
@@ -64,28 +66,30 @@ from reach_map import test_spots
 
 log = logging.getLogger(__name__)
 
-# Slow, gently accelerated moves: hard starts and stops make the steppers skip,
+
+def _json_safe(value):
+    """Convert NumPy calibration values to ordinary JSON types."""
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+# Gently accelerated moves: hard starts and stops make the steppers skip,
 # which shifts the arm a little more on every trip.
-MOVE_SPEED = 0.15
 MOVE_ACCEL = 0.3
-# Near the table, and while carrying or releasing the block, move slowly.
-SLOW_SPEED = 0.06
 MOVE_TIMEOUT_S = 60.0
 JOG_ACCEL = 0.30
 # Speeds in mm/s for Q / E, and deg/s for the rotation keys.
 LOWER_SPEEDS = (2.0, 5.0, 10.0, 20.0)
-# One point in this many is outside the green area.
-OUTSIDE_EVERY = 3
-# Headings per spot, around the one seek uses in the green area, and across the
-# reachable range outside it.
+# Headings per spot around the one seek uses in the green area.
 GREEN_HEADING_OFFSETS = (-30.0, 0.0, 30.0)
-OUTSIDE_HEADING_FRACTIONS = (0.15, 0.5, 0.85)
 # A logged drop this close in heading (deg) counts as that drop.
 SAME_HEADING_DEG = 12.0
-# Outside the area a point is tilted only if vertical gives it less than this
-# many degrees of headings.
-MIN_OUTSIDE_RANGE = 30.0
-MAX_OUTSIDE_TILT = 40
 # A logged release this close (mm) means a point has been tested.
 SAME_POINT_MM = 8.0
 # Q stops this far below the table plane, which is only known to a few mm.
@@ -97,7 +101,6 @@ ROTATE_KEYS = ("j", "l", "i", "k", "u", "o")
 # Camera samples (top face found) whose median is logged.
 MEASURE_SAMPLES = 30
 MEASURE_TIMEOUT_S = 10.0
-REGRIP_SETTLE_S = 1.5
 
 COMMANDS = ("enter", "skip", "home", "limit_home", "open", "close", "slower", "faster")
 
@@ -111,7 +114,6 @@ class Phase(StrEnum):
     RELEASING = "releasing"
     MEASURING = "measuring"
     MEASURE_FAILED = "measure failed"
-    REGRIPPING = "regripping"
     DONE = "done"
     CANCELLED = "cancelled"
     FAILED = "failed"
@@ -119,7 +121,7 @@ class Phase(StrEnum):
 
 # Phases in which the arm is under drop calibration's control.
 RUNNING_PHASES = (Phase.MOVING, Phase.LOWERING, Phase.RELEASING, Phase.MEASURING,
-                  Phase.MEASURE_FAILED, Phase.REGRIPPING)
+                  Phase.MEASURE_FAILED)
 
 
 @dataclass(frozen=True)
@@ -149,35 +151,16 @@ def tested_drops(coords_csv: Path, level: int) -> list[tuple[float, float, float
                 and int(r["level"]) == level]
 
 
-def outside_range(x: float, y: float, table: float,
-                  safe_height: float) -> tuple[float, float, int] | None:
-    """The headings a point outside the area can reach: low, high and tilt."""
-    best = None
-    for tilt in range(0, MAX_OUTSIDE_TILT + 1, 5):
-        low, width = heading_window(x, y, table, safe_height, tilt)
-        if width >= 0 and (best is None or width > best[1] - best[0]):
-            best = low, low + width, tilt
-        if width >= MIN_OUTSIDE_RANGE:
-            break
-    return best
-
-
-def spot_plans(x: float, y: float, table: float, safe_height: float,
-               outside: bool) -> list[tuple[Plan, float, float]]:
-    """A plan for each heading a spot is dropped at, with the spot's heading range."""
-    if outside:
-        reach = outside_range(x, y, table, safe_height)
-        if reach is None:
-            return []
-        low, high, tilt = reach
-        headings = [low + (high - low) * f for f in OUTSIDE_HEADING_FRACTIONS]
-    else:
-        _, width = heading_window(x, y, table, safe_height)
-        if width < 90.0:
-            return []
-        middle, tilt = preferred_heading(x, y, table, safe_height), 0
-        low, high = middle - 45.0, middle + 45.0
-        headings = [middle + offset for offset in GREEN_HEADING_OFFSETS]
+def spot_plans(
+    x: float, y: float, table: float, safe_height: float,
+) -> list[tuple[Plan, float, float]]:
+    """Plan the three green-area headings at one valid work point."""
+    _, width = heading_window(x, y, table, safe_height)
+    if width < 90.0:
+        return []
+    middle, tilt = preferred_heading(x, y, table, safe_height), 0
+    low, high = middle - 45.0, middle + 45.0
+    headings = [middle + offset for offset in GREEN_HEADING_OFFSETS]
     plans = []
     for heading in headings:
         # The range was found on a coarse grid, so check the heading itself.
@@ -189,31 +172,50 @@ def spot_plans(x: float, y: float, table: float, safe_height: float,
     return plans
 
 
-def test_points(calibration: dict, paths: DataPaths, count: int, safe_height: float,
-                level: int, should_stop: Callable[[], bool] = lambda: False,
+def test_points(calibration: dict, reach_map: Path, drops_csv: Path, count: int,
+                safe_height: float, level: int, should_stop: Callable[[], bool] = lambda: False,
                 ) -> list[tuple[float, float, Plan, float, float, bool]]:
-    """The next ``count`` drops with nothing logged at them yet."""
+    """The next ``count`` drops with nothing logged at them in ``drops_csv`` yet."""
     z_plane = np.asarray(calibration["table_z_plane"], dtype=float)
-    inside, outside = (iter(spots) for spots in test_spots(calibration, paths.reach_map))
-    tested = tested_drops(paths.coords_csv, level)
+    inside = list(test_spots(calibration, reach_map)[0])
+    tested = tested_drops(drops_csv, level)
     chosen = []
-    spots = 0
-    while len(chosen) < count and not should_stop():
-        spots += 1
-        is_outside = spots % OUTSIDE_EVERY == 0
-        spot = next(outside if is_outside else inside, None)
-        if spot is None:
-            break
+    occupied = []
+    for point in tested:
+        spot = point[:2]
+        if not any(math.dist(spot, known) <= SAME_POINT_MM for known in occupied):
+            occupied.append(spot)
+    if not inside:
+        return []
+    while inside and len(chosen) < count and not should_stop():
+        if occupied:
+            # Maximin: maximize distance to the nearest distinct location
+            # already sampled or selected earlier in this plan.
+            spot_index = max(
+                range(len(inside)),
+                key=lambda i: min(math.dist(inside[i], point) for point in occupied),
+            )
+        else:
+            # test_spots starts near the center, then spreads outward.
+            spot_index = 0
+        spot = inside.pop(spot_index)
         x, y = spot
         table = table_z(z_plane, x, y) + level * CUBE_SIDE_MM
-        for plan, low, high in spot_plans(x, y, table, safe_height, is_outside):
+        untested = []
+        for plan, low, high in spot_plans(x, y, table, safe_height):
             heading = plan.ry_range[0]
-            if any(math.dist(spot, done[:2]) <= SAME_POINT_MM
-                   and abs((done[2] - heading + 180.0) % 360.0 - 180.0) <= SAME_HEADING_DEG
-                   for done in tested):
-                continue
-            if len(chosen) < count:
-                chosen.append((x, y, plan, low, high, is_outside))
+            tested_here = any(
+                math.dist(spot, done[:2]) <= SAME_POINT_MM
+                and abs((done[2] - heading + 180.0) % 360.0 - 180.0) <= SAME_HEADING_DEG
+                for done in tested
+            )
+            if not tested_here:
+                untested.append((x, y, plan, low, high, False))
+        if untested:
+            chosen.extend(untested[:count - len(chosen)])
+            # Count a location once, regardless of its three headings.
+            if not any(math.dist(spot, known) <= SAME_POINT_MM for known in occupied):
+                occupied.append(spot)
     return chosen
 
 
@@ -240,17 +242,22 @@ class DropCalibration:
 
     The user's keys and buttons arrive as commands; held Q / E and rotation
     keys come through ``held``. ``measure`` hands a measurement request to
-    the vision thread; ``finished`` runs after a run that logged pairs.
+    the vision thread; ``finished`` runs after a run that logged pairs. A
+    plan is made for the active profile and logs to it, even if another
+    profile is chosen before it runs.
     """
 
     def __init__(self, worker: RobotWorker, held: HeldKeys, paths: DataPaths,
-                 measure: Callable[[Measurement | None], None],
-                 finished: Callable[[], None]) -> None:
+                 profiles: DropProfiles, measure: Callable[[Measurement | None], None],
+                 finished: Callable[[], None], updated: Callable[[], None] | None = None) -> None:
         self.worker = worker
         self.held = held
         self.paths = paths
+        self.profiles = profiles
+        self._profile = profiles.active
         self._measure_with = measure
         self._finished = finished
+        self._updated = updated or (lambda: None)
         self._commands: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._points: list[tuple[float, float, Plan, float, float, bool]] = []
         self._settings = DropCalSettings()
@@ -302,6 +309,7 @@ class DropCalibration:
             return False
         self._calibration = calibration
         self._settings = settings
+        self._profile = self.profiles.active
         previous = self.status
         self._update(phase=Phase.PLANNING, message="Planning orientations...", plan=(),
                      point=0, total=0, warning="", results=(), summary="", height_mm=None)
@@ -314,8 +322,8 @@ class DropCalibration:
         settings = self._settings
         log.info("Planning drop calibration orientations...")
         try:
-            points = test_points(self._calibration, self.paths, settings.points,
-                                 settings.safe_height_mm, settings.level,
+            points = test_points(self._calibration, self.paths.reach_map, self._profile.csv,
+                                 settings.points, settings.safe_height_mm, settings.level,
                                  should_stop=lambda: self.worker.aborting)
         except FileNotFoundError:
             self._update(phase=Phase.FAILED, message="No reach map: build it under Workspace "
@@ -339,11 +347,13 @@ class DropCalibration:
             where = "outside" if outside else "green"
             lines.append(f"{number:2d}: {where:7} X={x:6.1f} Y={y:7.1f} heading range "
                          f"{low:5.0f} to {high:5.0f}  {plan.describe()}")
-        log.info("%d points. Rows go to %s.\n%s", len(points), self.paths.coords_csv,
+        log.info("%d points for profile '%s'. Rows go to %s.\n%s", len(points),
+                 self._profile.name, self._profile.csv,
                  "\n".join(lines))
         self._points = points
         self._update(phase=Phase.READY, total=len(points), plan=tuple(lines),
-                     message="Put the yellow block in the gripper, then Run (Enter).")
+                     message="Put the yellow block in the gripper, then Run (Enter). "
+                             "It stays at each drop as the arm moves on.")
 
     # -- Running ------------------------------------------------------------------------------
 
@@ -356,7 +366,7 @@ class DropCalibration:
         return self.worker.submit("Drop calibration", self._run_job)
 
     def finish_after_point(self) -> None:
-        """End the run once the current point is done, with the block regripped."""
+        """End the run once the current point has been measured."""
         if self.phase in RUNNING_PHASES:
             self._finish_after_point = True
             log.info("Drop calibration will end after this point.")
@@ -426,7 +436,8 @@ class DropCalibration:
 
     def _move_j(self, angles: list[float]) -> None:
         rbt = self.worker.rbt
-        self.worker.run_motion(lambda: rbt.move_j(angles, speed=MOVE_SPEED, accel=MOVE_ACCEL,
+        self.worker.run_motion(lambda: rbt.move_j(angles, speed=self._settings.move_speed,
+                                                  accel=MOVE_ACCEL,
                                                   wait=False), MOVE_TIMEOUT_S)
 
     def _go_home(self) -> None:
@@ -458,7 +469,7 @@ class DropCalibration:
             # Arriving high keeps the gripper clear of anything on the table on its way.
             self._move_j(angles)
             self._move_to([*safe_pose[:2], safe_pose[2] - stop_drop, *safe_pose[3:]],
-                          SLOW_SPEED)
+                          self._settings.slow_speed)
 
         def rehome(limit_switches: bool) -> None:
             if limit_switches:
@@ -480,45 +491,80 @@ class DropCalibration:
                          height_mm=None)
             pose = rbt.pose(frame="WRF")
             if pose is not None:
-                self._move_to([*pose[:2], safe_pose[2], *pose[3:]], SLOW_SPEED)
-            self._move_to(safe_pose, SLOW_SPEED)
+                self._move_to([*pose[:2], safe_pose[2], *pose[3:]], self._settings.slow_speed)
+            self._move_to(safe_pose, self._settings.slow_speed)
             self._go_home()
             return None
 
         self._update(phase=Phase.RELEASING, message="Releasing and homing out of view...",
                      height_mm=None)
         worker.gripper(close=False)
-        self._move_to([*release[:2], safe_pose[2], *release[3:]], SLOW_SPEED)
+        self._move_to([*release[:2], safe_pose[2], *release[3:]], self._settings.slow_speed)
         self._go_home()
 
         found = self._measure_until_found((release[0], release[1]), level)
         result = None
         if found is not None:
-            cx, cy, yaw = found
+            (cx, cy, yaw, top_px_x, top_px_y, fit_error_px,
+             raw_samples, raw_crops) = found
             stamp = timestamp()
-            if append_rows(self.paths.coords_csv, [
+            observation_id = uuid.uuid4().hex
+            observation_dir = self._profile.csv.parent / "drop_observations" / observation_id
+            calibration = self._calibration or {}
+            snapshot = {
+                "schema": 1,
+                "created_utc": calibration.get("created_utc"),
+                "updated_utc": calibration.get("updated_utc"),
+                "dictionary": calibration.get("dictionary"),
+                "image_size": calibration.get("image_size"),
+                "pixel_to_robot_xy": calibration.get("pixel_to_robot_xy"),
+                "table_z_plane": calibration.get("table_z_plane"),
+                "camera_model": {"focal_px_at_1280": FOCAL_PX,
+                                 "cube_side_mm": CUBE_SIDE_MM},
+                "markers": [{key: marker.get(key) for key in
+                             ("id", "image_xy", "robot_xyz_mm")}
+                            for marker in calibration.get("markers", [])],
+                "quality": {key: calibration.get(key) for key in
+                            ("touch_rms_mm", "corner_rms_mm", "table_z_rms_mm")},
+            }
+            # Validate the observation and snapshot payload before writing image
+            # files, so a serialization problem cannot leave an orphaned crop set.
+            raw_samples_json = json.dumps(_json_safe(raw_samples), separators=(",", ":"),
+                                          allow_nan=False)
+            snapshot_json = json.dumps(_json_safe(snapshot), separators=(",", ":"),
+                                       allow_nan=False)
+            try:
+                observation_dir.mkdir(parents=True, exist_ok=False)
+                for index, crop in enumerate(raw_crops):
+                    ok, encoded = cv2.imencode(
+                        ".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                    if ok:
+                        image_path = observation_dir / f"sample_{index:03d}.jpg"
+                        temporary_image = image_path.with_suffix(".jpg.tmp")
+                        temporary_image.write_bytes(encoded.tobytes())
+                        temporary_image.replace(image_path)
+                        raw_samples[index]["crop_file"] = str(
+                            image_path.relative_to(self._profile.csv.parent))
+            except OSError as exc:
+                log.warning("Could not save raw camera crops for this drop: %s", exc)
+            raw_samples_json = json.dumps(_json_safe(raw_samples), separators=(",", ":"),
+                                          allow_nan=False)
+            if append_rows(self._profile.csv, [
                 (stamp, *release, "robot", level),
-                (stamp, cx, cy, table_z(z_plane, cx, cy), "", yaw, "", "camera", level),
+                (stamp, cx, cy, table_z(z_plane, cx, cy), "", yaw, "", "camera", level,
+                 top_px_x, top_px_y, fit_error_px, len(raw_samples), raw_samples_json,
+                 snapshot_json),
             ]):
+                self._updated()
                 error = math.dist((cx, cy), release[:2])
                 commanded = released_angle(plan, release)
                 angle_error = (yaw - commanded + 45.0) % 90.0 - 45.0
                 result = error, angle_error
-                log.info("Released at X=%.1f Y=%.1f; camera saw X=%.1f Y=%.1f (off by %.1f mm), "
-                         "angle %.1f deg against %.1f commanded (%+.1f). Logged.",
-                         release[0], release[1], cx, cy, error, yaw, commanded, angle_error)
+                log.info("Released at X=%.1f Y=%.1f; camera top center (%.1f, %.1f px), "
+                         "map error %.1f mm, fit %.2f px; angle %.1f deg vs %.1f (%+.1f). Logged.",
+                         release[0], release[1], top_px_x, top_px_y, error, fit_error_px,
+                         yaw, commanded, angle_error)
 
-        self._update(phase=Phase.REGRIPPING, message="Gripping the block again...")
-        # Line up above the block first: any rotation must be done before going down.
-        above_release = [*release[:2], safe_pose[2], *release[3:]]
-        self._move_j(angles)
-        self._move_to(above_release, SLOW_SPEED)
-        self._move_to(release, SLOW_SPEED)
-        # Let the arm stop swaying so the jaws close square on the block.
-        worker.pause(REGRIP_SETTLE_S)
-        worker.gripper(close=True)
-        self._move_to(above_release, SLOW_SPEED)
-        self._go_home()
         return result
 
     def _lower_by_hand(self, label: str, floor_z: float, lift_z: float,
@@ -564,7 +610,7 @@ class DropCalibration:
                 warning = ""
                 self._update(phase=Phase.MOVING, message="Homing, then back to this point...",
                              height_mm=None, warning="")
-                self._move_to([*at[:2], max(at[2], lift_z), *at[3:]], SLOW_SPEED)
+                self._move_to([*at[:2], max(at[2], lift_z), *at[3:]], self._settings.slow_speed)
                 rehome(command == "limit_home")
                 self.held.drop()
                 self._drain()
@@ -601,7 +647,8 @@ class DropCalibration:
                           duration=JOG_DURATION, accel=JOG_ACCEL)
 
     def _measure(self, near_xy: tuple[float, float],
-                 level: int) -> tuple[float, float, float] | None:
+                 level: int) -> tuple[float, float, float, float, float, float,
+                                      list[dict], list[np.ndarray]] | None:
         request = Measurement(near_xy, level, MEASURE_SAMPLES, MEASURE_TIMEOUT_S)
         self._measure_with(request)
         try:
@@ -617,7 +664,8 @@ class DropCalibration:
             self._measure_with(None)
 
     def _measure_until_found(self, near_xy: tuple[float, float],
-                             level: int) -> tuple[float, float, float] | None:
+                             level: int) -> tuple[float, float, float, float, float, float,
+                                                  list[dict], list[np.ndarray]] | None:
         while True:
             self._update(phase=Phase.MEASURING, message="Measuring the block...", measured=0)
             found = self._measure(near_xy, level)

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout,
+                               QHBoxLayout, QVBoxLayout, QWidget)
 
 from core.settings import BLOCK_COLORS, DROP_POSE_XYZ_MM, RED_DROP_POSE
 from core.state import StationState
@@ -29,17 +30,29 @@ class DropDestination(QWidget):
     def __init__(self, page: Page, color: str) -> None:
         super().__init__()
         self.page, self.station, self.color = page, page.station, color
-        row = QHBoxLayout(self)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
+        row.setSpacing(8)
         self.where = QComboBox()
         self.where.addItems(["Home", "Pose"])
         self.where.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.where.currentIndexChanged.connect(self._apply)
         row.addWidget(self.where)
+        self.use_current = button("Use current pose", self._use_current,
+                                  "Take the arm's present TCP pose")
+        row.addWidget(self.use_current)
+        row.addStretch()
+        column.addLayout(row)
+        axes = QGridLayout()
+        axes.setContentsMargins(0, 0, 0, 0)
+        axes.setHorizontalSpacing(12)
+        axes.setVerticalSpacing(8)
         self.values = []
         limits = [*DROP_POSE_XYZ_MM, (-180.0, 180.0), (-180.0, 180.0), (-180.0, 180.0)]
-        for axis, (low, high) in zip(POSE_AXES, limits, strict=True):
+        for index, (axis, (low, high)) in enumerate(zip(POSE_AXES, limits, strict=True)):
             spin = QDoubleSpinBox()
             spin.setRange(low, high)
             spin.setDecimals(1)
@@ -48,11 +61,10 @@ class DropDestination(QWidget):
             spin.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             spin.valueChanged.connect(self._apply)
             self.values.append(spin)
-            row.addWidget(spin)
-        self.use_current = button("Use current pose", self._use_current,
-                                  "Take the arm's present TCP pose")
-        row.addWidget(self.use_current)
-        row.addStretch()
+            spin.setMinimumWidth(0)
+            axes.addWidget(spin, index // 3, index % 3)
+            axes.setColumnStretch(index % 3, 1)
+        column.addLayout(axes)
         self.sync()
 
     def sync(self) -> None:
@@ -130,7 +142,7 @@ class SeekPage(Page):
         self.error = label(name="warning")
         add_wide(grid, self.error)
 
-        grid = self.section("Motion")
+        grid = self.section("Motion configuration", advanced=True)
         add_row(grid, "Travel speed", self.bind(SettingFloat(station, "seek.move_speed", 0.05)))
         add_row(grid, "Descent and carrying speed",
                 self.bind(SettingFloat(station, "seek.slow_speed", 0.01)),
@@ -143,7 +155,7 @@ class SeekPage(Page):
             station, "seek.grip_settle_s", 0.1, 1, " s")),
             tip="Lets the arm stop swaying before the jaws close")
 
-        grid = self.section("Targets")
+        grid = self.section("Target details", advanced=True)
         add_row(grid, "Confirmation frames", self.bind(SettingInt(station,
                                                                   "vision.confirm_frames")),
                 tip="Frames a block must be seen before the robot goes to it")
@@ -160,7 +172,7 @@ class SeekPage(Page):
             station, "seek.forget_after_frames", " frames")),
             tip="An empty visited spot is forgotten after this, so a new block there is picked")
 
-        grid = self.section("Drop correction")
+        grid = self.section("Drop correction details", advanced=True)
         add_row(grid, "Pairs used", self.bind(SettingInt(station, "vision.drop_pairs",
                                                          special="all")),
                 tip="Use only the most recent N drop-calibrate pairs")

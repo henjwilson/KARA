@@ -8,8 +8,8 @@ the window loses the keyboard every held key is let go.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -59,6 +59,29 @@ COMMAND_MODIFIERS = (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.M
                      | Qt.KeyboardModifier.AltModifier)
 
 
+def sidebar_chevron(direction: int) -> QIcon:
+    """Return a high-contrast chevron icon independent of native icon colors."""
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor("#E8EAED"), 2.2, Qt.PenStyle.SolidLine,
+               Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    path = QPainterPath()
+    if direction < 0:
+        path.moveTo(10, 2.5)
+        path.lineTo(4.5, 8)
+        path.lineTo(10, 13.5)
+    else:
+        path.moveTo(6, 2.5)
+        path.lineTo(11.5, 8)
+        path.lineTo(6, 13.5)
+    painter.drawPath(path)
+    painter.end()
+    return QIcon(pixmap)
+
+
 def key_name(event: QKeyEvent) -> str | None:
     key = event.key()
     if Qt.Key.Key_A.value <= key <= Qt.Key.Key_Z.value:
@@ -89,24 +112,32 @@ class MainWindow(QMainWindow):
         self._expanded: tuple[bool, bool, bool] | None = None
         self._last_phase = station.drop_cal.phase
 
-        self.console_toggle = self._toggle("☰  Console", "Show or hide the console")
-        self.menu_toggle = self._toggle("Menu  ☰", "Show or hide the categories")
         wordmark = QLabel("KARA")
         wordmark.setObjectName("wordmark")
         wordmark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header = QFrame()
         header.setObjectName("header")
+        header.setMinimumHeight(44)
         row = QHBoxLayout(header)
-        row.setContentsMargins(6, 3, 6, 3)
-        row.addWidget(self.console_toggle)
+        # Qt centers the text line box, whose font ascender makes the visible
+        # wordmark sit optically high. A small top inset centers the glyphs.
+        row.setContentsMargins(8, 10, 8, 0)
         row.addStretch()
         row.addWidget(wordmark)
         row.addStretch()
-        row.addWidget(self.menu_toggle)
 
         self.console = ConsolePanel(log_buffer)
+        self.console.setObjectName("consolePanel")
+        self.console.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.camera = CameraView(station)
         self.camera.double_clicked.connect(self.toggle_expanded)
+        camera_frame = QFrame()
+        camera_frame.setObjectName("cameraViewport")
+        camera_frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        camera_layout = QVBoxLayout(camera_frame)
+        camera_layout.setContentsMargins(0, 0, 0, 0)
+        camera_layout.setSpacing(0)
+        camera_layout.addWidget(self.camera)
         self.pages: list[Page] = [
             CameraPage(station, self.toggle_expanded), MainPage(station), SeekPage(station),
             CalibratePage(station), CalibrateDropPage(station), DetectionPage(station),
@@ -115,27 +146,84 @@ class MainWindow(QMainWindow):
         for page in self.pages:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             scroll.setWidget(page)
             self.stack.addWidget(scroll)
         self.center = QSplitter(Qt.Orientation.Vertical)
-        self.center.addWidget(self.camera)
+        self.center.addWidget(camera_frame)
         self.center.addWidget(self.stack)
         self.center.setChildrenCollapsible(False)
+        self.center.setHandleWidth(24)
         self.center.setStretchFactor(0, 3)
         self.center.setStretchFactor(1, 2)
         self.center.setSizes([540, 320])
+        self.workspace = QFrame()
+        self.workspace.setObjectName("workspace")
+        self.workspace.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.workspace.installEventFilter(self)
+        workspace_layout = QVBoxLayout(self.workspace)
+        workspace_layout.setContentsMargins(20, 16, 20, 16)
+        workspace_layout.setSpacing(0)
+        workspace_layout.addWidget(self.center)
+        self.console_float = QPushButton(self.workspace)
+        self.console_float.setObjectName("floatingSidebarToggle")
+        self.console_float.setIcon(sidebar_chevron(1))
+        self.console_float.setIconSize(QSize(16, 16))
+        self.console_float.setToolTip("Open console")
+        self.console_float.clicked.connect(self._toggle_console)
+        self.menu_float = QPushButton(self.workspace)
+        self.menu_float.setObjectName("floatingSidebarToggle")
+        self.menu_float.setIcon(sidebar_chevron(-1))
+        self.menu_float.setIconSize(QSize(16, 16))
+        self.menu_float.setToolTip("Open categories")
+        self.menu_float.clicked.connect(self._toggle_navigation)
         self.navigation = Navigation()
         self.navigation.category_changed.connect(self.stack.setCurrentIndex)
+        self.menu_toggle = QPushButton()
+        self.menu_toggle.setObjectName("sidebarToggle")
+        self.menu_toggle.setIcon(sidebar_chevron(1))
+        self.menu_toggle.setIconSize(QSize(16, 16))
+        self.menu_toggle.setToolTip("Collapse or expand categories")
+        self.menu_toggle.setFixedWidth(34)
+        self.menu_toggle.setCheckable(True)
+        self.menu_toggle.setChecked(True)
+        nav_header = QHBoxLayout()
+        nav_header.setContentsMargins(8, 4, 4, 4)
+        nav_header.addWidget(self.menu_toggle)
+        nav_header.addStretch()
+        nav_pane = QWidget()
+        nav_pane.setObjectName("menuPanel")
+        nav_pane.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        nav_layout = QVBoxLayout(nav_pane)
+        nav_layout.setContentsMargins(0, 0, 0, 0)
+        nav_layout.setSpacing(0)
+        nav_layout.addLayout(nav_header)
+        nav_layout.addWidget(self.navigation, 1)
+        self.nav_pane = nav_pane
         self.body = QSplitter(Qt.Orientation.Horizontal)
-        for widget in (self.console, self.center, self.navigation):
+        for widget in (self.console, self.workspace, self.nav_pane):
             self.body.addWidget(widget)
+        self.body.setContentsMargins(10, 10, 10, 10)
         self.body.setChildrenCollapsible(False)
+        self.body.setHandleWidth(10)
         self.body.setStretchFactor(1, 1)
-        self.body.setSizes([320, 980, 140])
-        self.console.setMinimumWidth(180)
-        self.navigation.setMinimumWidth(110)
-        self.console_toggle.toggled.connect(self.console.setVisible)
-        self.menu_toggle.toggled.connect(self.navigation.setVisible)
+        self.console.setMinimumWidth(36)
+        self.console.setMaximumWidth(700)
+        self.navigation.setMinimumWidth(0)
+        self.nav_pane.setMinimumWidth(36)
+        self.body.setSizes([0, 1240, 184])
+        self._console_width = 240
+        self._nav_width = 184
+        self.console_toggle = self.console.toggle
+        self.console_toggle.setIcon(sidebar_chevron(-1))
+        self.console_toggle.setIconSize(QSize(16, 16))
+        self.console_toggle.setCheckable(True)
+        self.console_toggle.setChecked(False)
+        self.console.toggle.clicked.connect(self._toggle_console)
+        self.menu_toggle.clicked.connect(self._toggle_navigation)
+        self.console.set_collapsed(True)
+        self.console.hide()
+        self._sync_floating_buttons()
 
         self.connection = QLabel()
         self.mode = QLabel()
@@ -162,7 +250,7 @@ class MainWindow(QMainWindow):
         footer = QFrame()
         footer.setObjectName("footer")
         row = QHBoxLayout(footer)
-        row.setContentsMargins(8, 4, 8, 4)
+        row.setContentsMargins(16, 6, 16, 6)
         row.setSpacing(12)
         row.addWidget(self.connection)
         row.addWidget(self.mode, 1)
@@ -173,6 +261,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.stop)
 
         central = QWidget()
+        central.setObjectName("applicationRoot")
         column = QVBoxLayout(central)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
@@ -189,14 +278,57 @@ class MainWindow(QMainWindow):
         self.refresh()
         self.camera.setFocus()
 
-    def _toggle(self, text: str, tip: str) -> QPushButton:
-        widget = QPushButton(text)
-        widget.setObjectName("toggle")
-        widget.setCheckable(True)
-        widget.setChecked(True)
-        widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        widget.setToolTip(tip)
-        return widget
+    def _toggle_console(self) -> None:
+        sizes = self.body.sizes()
+        if self.console.isVisible():
+            self._console_width = max(180, sizes[0])
+            self.console.hide()
+            self.console.setMinimumWidth(36)
+            self.console_float.show()
+            self.body.setSizes([0, sizes[1] + sizes[0], sizes[2]])
+            self.console_toggle.setChecked(False)
+        else:
+            self.console.setMinimumWidth(300)
+            self._console_width = max(300, self._console_width)
+            self.console.show()
+            self.console.set_collapsed(False)
+            self.body.setSizes([self._console_width, max(300, sizes[1] - self._console_width),
+                                sizes[2]])
+            self.console_float.hide()
+            self.console_toggle.setChecked(True)
+        self._sync_floating_buttons()
+
+    def _toggle_navigation(self) -> None:
+        sizes = self.body.sizes()
+        if self.navigation.isVisible():
+            self._nav_width = max(150, sizes[2])
+            self.nav_pane.hide()
+            self.menu_float.show()
+            self.body.setSizes([sizes[0], sizes[1] + sizes[2], 0])
+            self.menu_toggle.setChecked(False)
+        else:
+            self.nav_pane.show()
+            self.navigation.show()
+            self.body.setSizes([sizes[0], max(300, sizes[1] - self._nav_width),
+                                self._nav_width])
+            self.menu_float.hide()
+            self.menu_toggle.setChecked(True)
+        self._sync_floating_buttons()
+
+    def _sync_floating_buttons(self) -> None:
+        self.console_float.setVisible(not self.console.isVisible())
+        self.menu_float.setVisible(not self.nav_pane.isVisible())
+        self._position_floating_buttons()
+
+    def _position_floating_buttons(self) -> None:
+        self.console_float.move(12, 12)
+        self.menu_float.move(self.workspace.width() - self.menu_float.width() - 12, 12)
+        self.console_float.raise_()
+        self.menu_float.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._position_floating_buttons()
 
     @property
     def current_category(self) -> str:
@@ -207,16 +339,23 @@ class MainWindow(QMainWindow):
     def toggle_expanded(self) -> None:
         """Camera only, and back. The footer, with STOP, stays."""
         if self._expanded is None:
-            self._expanded = (self.console.isVisible(), self.navigation.isVisible(), True)
+            self._expanded = (self.console.isVisible(), self.nav_pane.isVisible(), True)
             self.console.hide()
-            self.navigation.hide()
+            self.nav_pane.hide()
             self.stack.hide()
+            self.console_float.hide()
+            self.menu_float.hide()
         else:
             console, navigation, _ = self._expanded
             self._expanded = None
             self.console.setVisible(console)
+            self.console.set_collapsed(False)
+            self.console_toggle.setChecked(console)
+            self.nav_pane.show()
             self.navigation.setVisible(navigation)
+            self.menu_toggle.setChecked(navigation)
             self.stack.show()
+            self._sync_floating_buttons()
 
     @property
     def expanded(self) -> bool:
@@ -281,6 +420,8 @@ class MainWindow(QMainWindow):
     # -- Keys ---------------------------------------------------------------------------------
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if watched is self.workspace and event.type() == QEvent.Type.Resize:
+            self._position_floating_buttons()
         kind = event.type()
         if kind not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
             return False

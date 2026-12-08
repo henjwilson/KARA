@@ -9,6 +9,7 @@ enabled and the user asks for it.
 
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import shutil
@@ -29,7 +30,14 @@ from core.calibration import (
     save_yellow,
 )
 from core.camera import CameraSession, open_capture
-from core.drop_calibration import COMMANDS, MEASURE_SAMPLES, DropCalibration, Phase
+from core.drop_calibration import (
+    COMMANDS,
+    MEASURE_SAMPLES,
+    RUNNING_PHASES,
+    DropCalibration,
+    Phase,
+)
+from core.drop_profiles import DEFAULT, DropProfiles
 from core.jogging import JOG_KEYS, SPEED_STEP, HeldKeys
 from core.robot import (
     RobotWorker,
@@ -60,6 +68,16 @@ class Station:
         self.store = store
         self.settings = store.settings
         self.paths = paths = paths or DataPaths()
+        self.drop_profiles = DropProfiles(paths.coords_csv, paths.drop_profiles)
+        try:
+            self.drop_profiles.select(self.settings.drop.profile)
+        except ValueError as exc:
+            log.warning("Calibration profile '%s' not found (%s); using %s.",
+                        self.settings.drop.profile, exc, DEFAULT)
+            self.settings.drop.profile = DEFAULT
+            store.save()
+        self.profile = self.drop_profiles.status()
+        self._profile_lock = threading.Lock()
         apply_tool()
         self.held = HeldKeys()
         self.worker = RobotWorker(self.settings.jog, self.held)
@@ -67,14 +85,15 @@ class Station:
         self.poller = StatusPoller(self.worker, self.settings.connection)
         self.server = ServerControl()
         self.camera = CameraSession(open_camera, camera_controls)
-        self.vision = Vision(self.settings.vision, paths)
+        self.vision = Vision(self.settings.vision, paths, self.drop_profiles)
         self.visits = Visits(self.settings.seek)
         self.seek = Seek(self.worker, store, self.visits)
         self.table_calibrator = TableCalibrator()
-        self.drop_cal = DropCalibration(self.worker, self.held, paths,
+        self.drop_cal = DropCalibration(self.worker, self.held, paths, self.drop_profiles,
                                         measure=self._hand_measurement,
-                                        finished=self.reload)
-        self.calibration = calibration_info(paths.calibration, paths.coords_csv)
+                                        finished=self.reload,
+                                        updated=self._refresh_saved_drop_points)
+        self.calibration = calibration_info(paths.calibration, self.drop_profiles.active)
         self.reach_result = ""
         self._closing = threading.Event()
         self._requests: queue.SimpleQueue[Callable[[tuple[int, int]], None]] = queue.SimpleQueue()
@@ -212,8 +231,18 @@ class Station:
             return self._view_id, self._view
 
     def _reload(self, size: tuple[int, int]) -> None:
+        # The counts first, so they are current by the time the new correction shows.
+        self._read_profile()
         self.vision.load(size)
-        self.calibration = calibration_info(self.paths.calibration, self.paths.coords_csv)
+
+    def _read_profile(self) -> None:
+        """Read what the active profile holds, for display."""
+        with self._profile_lock:
+            profile = self.drop_profiles.active
+            calibration = calibration_info(self.paths.calibration, profile)
+            status = self.drop_profiles.status()
+            if self.drop_profiles.active is profile:
+                self.calibration, self.profile = calibration, status
 
     def reload(self) -> None:
         """Reload the calibration, reach map and drop correction from disk."""
@@ -221,6 +250,9 @@ class Station:
 
     def _hand_measurement(self, request: Measurement | None) -> None:
         self.vision.measurement = request
+
+    def _refresh_saved_drop_points(self) -> None:
+        self._on_vision_thread(lambda _size: self.vision.refresh_saved_drop_points())
 
     # -- State -----------------------------------------------------------------------------
 
@@ -230,7 +262,7 @@ class Station:
         return StationState(
             mode=self.mode(), camera=self.camera.status, vision=self.vision.status,
             robot=self.poller.status, drop=self.drop_cal.status,
-            calibration=self.calibration, connected=worker.connected,
+            calibration=self.calibration, profile=self.profile, connected=worker.connected,
             motion_enabled=worker.motion_enabled, busy=worker.busy, job=worker.job_name,
             stopping=worker.stopping, seeking=worker.seeking, seek_target=self.seek.target,
             visited=visited, unreachable=unreachable, picked=self.seek.picked,
@@ -440,14 +472,26 @@ class Station:
             self.table_calibrator.cancel()
             log.info("Table calibration cancelled; the saved calibration is unchanged.")
 
+    def _previous_map(self) -> dict | None:
+        """The table map about to be replaced, whose drop pairs must be stored."""
+        try:
+            data = json.loads(self.paths.calibration.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        return data if data.get("version") == 3 else None
+
     def _calibrate(self, averaged: dict) -> None:
         vision = self.settings.vision
         try:
+            previous = self._previous_map()
+            # Default's pairs are stored by the calibration itself, in its file.
             calibrate(self._frame_size, averaged, self.paths.calibration, vision.dictionary,
                       vision.marker_size_mm or None, self.paths.coords_csv)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             log.error("Calibration failed: %s", exc)
             return
+        if previous is not None:
+            self.drop_profiles.store_pairs(previous)
         self.vision.calibration_reset()
         self._reload(self._frame_size)
 
@@ -458,10 +502,13 @@ class Station:
 
         def refine(size: tuple[int, int]) -> None:
             try:
+                previous = self._previous_map()
                 refine_calibration(self.paths.calibration, self.paths.coords_csv)
             except (ValueError, OSError, KeyError) as exc:
                 log.error("Refine failed: %s", exc)
                 return
+            if previous is not None:
+                self.drop_profiles.store_pairs(previous)
             self._reload(size)
         self._on_vision_thread(refine)
 
@@ -491,6 +538,88 @@ class Station:
 
     def reset_drop_calibration(self) -> None:
         self.drop_cal.reset()
+
+    def _profiles_locked(self, doing: str) -> bool:
+        """True, with a warning, if the profile can't change now: a plan or a
+        run, seek or a table calibration is using it."""
+        if (self.worker.busy or self.worker.seeking or self.table_calibrator.active
+                or self.drop_cal.phase in (Phase.PLANNING, *RUNNING_PHASES)):
+            log.warning("Stop the arm and finish calibrating before %s calibration profiles.",
+                        doing)
+            return True
+        return False
+
+    def _activate(self, name: str) -> None:
+        """Make ``name`` (already selected) the profile everything uses, and remember it."""
+        self.drop_cal.reset()
+        self.settings.drop.profile = name
+        self.store.save()
+        self._helper("read-profile", self._read_profile)
+        self.reload()
+
+    def select_drop_profile(self, name: str) -> None:
+        """Use profile ``name``'s measurements for M M and seek from now on."""
+        if name == self.drop_profiles.active.name or self._profiles_locked("switching"):
+            return
+        try:
+            profile = self.drop_profiles.select(name)
+        except ValueError as exc:
+            log.warning("Could not load calibration profile: %s", exc)
+            return
+        self._activate(profile.name)
+        log.info("Calibration profile '%s' loaded from %s.", profile.name, profile.csv)
+
+    def create_drop_profile(self, name: str) -> None:
+        """A new, empty profile, made the active one."""
+        if self._profiles_locked("creating"):
+            return
+        try:
+            profile = self.drop_profiles.create(name)
+            self.drop_profiles.select(profile.name)
+        except (ValueError, OSError) as exc:
+            log.warning("Could not create calibration profile: %s", exc)
+            return
+        self._activate(profile.name)
+        log.info("Created calibration profile '%s' in %s, with no measurements.",
+                 profile.name, profile.csv.parent)
+
+    def save_drop_profile(self) -> None:
+        """Write the active profile's files and remember it as the one to load.
+        Measurements are saved to it as they are taken."""
+        try:
+            profile = self.drop_profiles.save()
+        except OSError as exc:
+            log.warning("Could not save calibration profile: %s", exc)
+            return
+        self.settings.drop.profile = profile.name
+        self.store.save()
+        self._helper("read-profile", self._read_profile)
+        log.info("Saved calibration profile '%s' (%s).", profile.name, profile.csv)
+
+    def rename_drop_profile(self, name: str) -> None:
+        if self._profiles_locked("renaming"):
+            return
+        old = self.drop_profiles.active.name
+        try:
+            profile = self.drop_profiles.rename(old, name)
+        except (ValueError, OSError) as exc:
+            log.warning("Could not rename calibration profile: %s", exc)
+            return
+        self._activate(profile.name)
+        log.info("Renamed calibration profile '%s' to '%s'.", old, profile.name)
+
+    def delete_drop_profile(self) -> None:
+        """Delete the active profile and its measurements, and go back to Default."""
+        if self._profiles_locked("deleting"):
+            return
+        name = self.drop_profiles.active.name
+        try:
+            self.drop_profiles.delete(name)
+        except (ValueError, OSError) as exc:
+            log.warning("Could not delete calibration profile: %s", exc)
+            return
+        self._activate(DEFAULT)
+        log.info("Deleted calibration profile '%s'; %s is active.", name, DEFAULT)
 
     # -- Workspace ----------------------------------------------------------------------------
 

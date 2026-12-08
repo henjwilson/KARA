@@ -90,12 +90,14 @@ def logs(log_buffer):
 
 @pytest.fixture
 def data_paths(tmp_path) -> DataPaths:
-    """Copies of the real calibration, reach map and coordinate log."""
+    """Copies of the real calibration, reach map and coordinate log, and an
+    empty folder for calibration profiles."""
     copies = {}
     for name, source in DATA_FILES.items():
         copies[name] = tmp_path / source.name
         shutil.copy2(source, copies[name])
-    return DataPaths(snapshots=tmp_path / "snapshots", **copies)
+    return DataPaths(snapshots=tmp_path / "snapshots", drop_profiles=tmp_path / "drop_profiles",
+                     **copies)
 
 
 @pytest.fixture

@@ -92,19 +92,36 @@ markers and drops any refinement.
 
 ## Drop calibration
 
+Drop calibration measurements are grouped into named profiles on the Cal. Drop
+page. **Default** uses the existing `programs/cartesian_coords.csv` unchanged.
+Create a profile to start with an empty measurement log; new measurements are
+saved to the selected profile automatically. Loading a profile changes both
+which points **Plan points** considers complete and which drop correction
+Seek uses. The active profile is remembered across restarts. Profiles can be
+renamed or deleted from the same page.
+
 The **Cal. Drop** page lets the robot place a block itself. With a block in
 the gripper, press **Plan points** (or **M** twice): the points are planned
-first, with no motion. Then press **Run** (or **Enter**) to start. Thirty points are
-visited by default: 20 inside the markers sweeping a 90° range of gripper
-angles, and 10 outside them at whatever angles each can reach.
+first, with no motion. Then press **Run** (or **Enter**) to start. Planned
+points are only inside the green reach area. Planning chooses each location
+by maximizing its distance to the nearest previously measured or planned
+location, keeping the three gripper headings at each spot together.
 
 At each point, hold **Q / E** to lower the block to the table, and
 **J / L**, **I / K** or **U / O** to turn the gripper. **[ / ]** set the
-speed, and **Enter** releases. The arm then homes, logs the camera and release
-positions with the measured angle, and picks the block back up for the next
-point. **S** skips a point, **H** homes, **V / B** open and close the gripper,
-and **Space** stops. Points already logged are not repeated, so running
-again tests new points and a stopped run carries on where it stopped.
+speed, and **Enter** releases. The arm then homes out of view, measures the
+block, logs the camera and release positions with the measured angle, and
+moves to the next point without picking the block up. **S** skips a point,
+**H** homes, **V / B** open and close the gripper, and **Space** stops. Points
+already logged are not repeated, so running again tests new points and a
+stopped run carries on where it stopped.
+
+Each successful measurement stores its median raw top-center pixel plus every
+accepted camera sample: the top-face outline, fitted box, pixel center, mapped
+table position, angle, fit error and confidence. The camera resolution and a
+snapshot of the table/camera calibration are stored with the pair. A JPEG crop
+around every accepted sample is saved beside the profile log. Archived profiles
+retain this observation data for future correction fits and diagnosis.
 
 **Level** sets the stacking height: at level 1 the block is released on one
 cube, which you place under the gripper at each point. Two pairs correct
@@ -117,6 +134,11 @@ have moved more than 5 mm relative to each other, the pairs are skipped with a
 warning, and apply again once the markers are back and you recalibrate. If you
 move the markers for good, update `MARKER_ROBOT_COORDS_MM` and collect new
 pairs.
+
+Raw pixels are kept unchanged when the camera view is unchanged. If a later
+calibration detects that the camera moved or resolution changed, saved camera
+snapshots are used to project those points into the new view; older pairs
+without snapshots fall back to their saved map coordinates.
 
 ## Detection
 
@@ -154,12 +176,16 @@ current block and stops; **Space** stops at once. Blocks already visited are ski
 they are removed, and out-of-reach blocks are skipped too. **Dry run** shows
 the plan without moving.
 
-Picking needs at least 6 drop-calibration pairs taken with the current
-calibration:
+Picking needs at least 6 drop-calibration pairs. The camera-side position is
+the measured raw-pixel centroid of the block's top-face outline, saved with the
+detector's separate model-fit center and error; the arm-side position is the
+actual release pose. Older rows without
+pixels are reconstructed from their saved table point, level, and camera model.
+The correction maps top-center pixels directly to robot coordinates and reports
+leave-one-out prediction error:
 
-- **Position:** a smoothed thin-plate spline maps the camera's XY onto where
-  the robot actually released the block, which also absorbs the arm's own
-  positioning error.
+- **Position:** a smoothed thin-plate spline maps raw top-center pixels onto
+  where the robot actually released the block, absorbing camera and arm error.
 - **Height:** the pick height is interpolated from the release heights.
 - **Orientation:** the jaws turn to match the block's sides (`plan_pick` in
   `placement.py`). The gripper stays vertical where it can and tilts only as

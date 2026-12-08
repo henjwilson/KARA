@@ -30,6 +30,12 @@ def test_settings_refuse_unsafe_values_and_keep_good_ones(tmp_path, logs):
     for bad in (math.nan, 0.0, 10.0, 200.0):
         with pytest.raises(SettingError):
             store.set("seek.safe_height_mm", bad)
+    for key, too_fast in (("drop.move_speed", 0.6), ("drop.slow_speed", 0.35)):
+        for bad in (math.nan, math.inf, 0.0, -0.1, too_fast, True, "0.1"):
+            with pytest.raises(SettingError):
+                store.set(key, bad)
+    assert (store.get("drop.move_speed"), store.get("drop.slow_speed")) == (0.15, 0.06)
+    store.set("drop.slow_speed", 0.1)
 
     # A drop pose is six finite numbers inside the work box, well above the table.
     good = [250.0, -150.0, 200.0, 180.0, 0.0, 90.0]
@@ -50,6 +56,7 @@ def test_settings_refuse_unsafe_values_and_keep_good_ones(tmp_path, logs):
 
     reloaded = SettingsStore(path)
     assert reloaded.get("jog.speed") == 0.4
+    assert reloaded.get("drop.slow_speed") == 0.1
     assert reloaded.get("seek.drops")["yellow"] == good
     assert reloaded.get("seek.drops")["red"] == RED_DROP_POSE
     assert reloaded.get("seek.colors") == ["yellow", "red"]

@@ -63,7 +63,7 @@ class WorkspacePage(Page):
         row.addStretch()
         add_wide(grid, row, 2)
 
-        grid = self.section("Check a spot")
+        grid = self.section("Advanced Workspace · check a spot", advanced=True)
         self.x = _spin(-600, 600, 250, " mm")
         self.y = _spin(-600, 600, 0, " mm")
         self.level = QSpinBox()
@@ -82,7 +82,7 @@ class WorkspacePage(Page):
         self.result = label(name="value")
         add_wide(grid, self.result)
 
-        grid = self.section("Towers")
+        grid = self.section("Advanced Workspace · towers", advanced=True)
         self.towers = label(name="value")
         add_wide(grid, self.towers, 0)
         self.finish()

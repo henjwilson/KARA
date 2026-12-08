@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from parol6 import RobotClient
 from parol6.utils.ik import solve_ik
 from pinokin import se3_from_rpy, so3_rpy
 
-from cube_pose import CUBE_SIDE_MM
+from cube_pose import CUBE_SIDE_MM, CubeCamera
 from drop_pairs import carried_pairs, current_pairs
 
 TOOL, TOOL_VARIANT = "PNEUMATIC", "vertical"
@@ -309,11 +310,10 @@ def _fit_by_leave_one_out(src: np.ndarray, values: np.ndarray) -> tuple[_ThinPla
 
 
 class DropCorrection:
-    """Camera XY -> robot XY and pick height, from drop-calibrate pairs.
+    """Raw top-face pixel center -> robot XY and pick height, from drop pairs.
 
-    Each pair is where the robot released the block (its TCP pose with the
-    block resting on the table) and where the camera then measured it, so
-    camera map error and arm positioning error are both absorbed here.
+    Each pair is the raw image pixel at the center of the block's top face and
+    the robot's release pose. A smooth fit maps pixels directly to robot XY.
 
     The arm's error also changes with the gripper's heading, differently across
     the table. Given release orientations, a smooth map over the table is
@@ -329,14 +329,18 @@ class DropCorrection:
 
     def __init__(self, camera_xy: np.ndarray, release_xyz: np.ndarray,
                  levels: np.ndarray | None = None, side_mm: float = CUBE_SIDE_MM,
-                 release_rpy: list | None = None):
+                 release_rpy: list | None = None,
+                 pixel_sources: dict[str, int] | None = None):
         levels = np.zeros(len(camera_xy), dtype=int) if levels is None else np.asarray(levels)
         on_table = levels == 0
         table_camera, table_release = camera_xy[on_table], release_xyz[on_table]
         self.pair_count = len(table_camera)
         self.height_pair_count = len(camera_xy) - self.pair_count
-        self.error_before_mm = float(
-            np.linalg.norm(table_camera - table_release[:, :2], axis=1).mean())
+        # How many pairs' top-face pixels were measured, reconstructed from
+        # the camera they were measured with, or estimated with today's.
+        self.pixel_sources = {key: int((pixel_sources or {"measured": len(camera_xy)})
+                                       .get(key, 0))
+                              for key in ("measured", "reconstructed", "estimated")}
         table_rpy = [rpy for rpy, flat in zip(release_rpy or [None] * len(on_table), on_table)
                      if flat]
         self._headings = np.zeros(0)
@@ -357,7 +361,9 @@ class DropCorrection:
             heights = (levels[raised] * side_mm)[:, None]
             at_table = np.hstack((self._xy(camera_xy[raised]),
                                   self._z(release_xyz[raised, :2]) + heights))
-            design = _height_design(camera_xy[raised], self.height_pair_count)
+            # Height-dependent error varies across robot space, so fit and
+            # evaluate it in the mapped robot frame rather than raw pixels.
+            design = _height_design(at_table[:, :2], self.height_pair_count)
             self._per_mm[:, :design.shape[1]] = np.linalg.lstsq(
                 design, (release_xyz[raised] - at_table) / heights, rcond=None)[0].T
 
@@ -386,30 +392,52 @@ class DropCorrection:
         return table + height + float(self._height_term(np.array([x, y]), height)[2])
 
     def summary(self) -> str:
-        return (f"Drop-calibrate correction from {self.pair_count} pairs: camera was "
-                f"off by {self.error_before_mm:.1f} mm on average; corrected, "
-                f"{self.xy_error_mm:.1f} mm on pairs left out of the fit. Pick "
+        sources = self.pixel_sources
+        return (f"Direct top-pixel to robot correction from {self.pair_count} pairs "
+                f"(top-face pixels: {sources['measured']} measured, "
+                f"{sources['reconstructed']} reconstructed from their camera, "
+                f"{sources['estimated']} estimated): "
+                f"{self.xy_error_mm:.1f} mm leave-one-out XY error. Pick "
                 f"height predicted to {self.z_error_mm:.1f} mm; "
                 f"{self.height_pair_count} pairs above table height"
                 f"{'; heading-aware' if len(self._headings) else ''}.")
 
 
 def load_drop_correction(calibration_path: Path, coords_csv: Path,
-                         last: int | None = None) -> DropCorrection:
+                         last: int | None = None,
+                         drop_sets: list[dict] | None = None) -> DropCorrection:
     """Fit the correction from the stored pairs, carried into the current map,
-    and the pairs taken with it; only the most recent ``last`` if given."""
+    and the pairs taken with it; only the most recent ``last`` if given.
+    ``drop_sets`` replaces the pair sets stored in the calibration file."""
     data = json.loads(calibration_path.read_text(encoding="utf-8"))
-    camera, release, levels, orientations = carried_pairs(data)
+    if drop_sets is not None:
+        data["drop_sets"] = drop_sets
+    camera_map_xy, release, levels, orientations, pixels, sources = carried_pairs(data)
+    # A stored set without its camera can only be estimated with today's.
+    sources = ["estimated" if source == "none" else source for source in sources]
     for pair in current_pairs(data, coords_csv):
-        camera.append(pair["camera_xy_mm"])
+        camera_map_xy.append(pair["camera_xy_mm"])
+        pixels.append(pair.get("camera_pixel_xy"))
+        # Taken with this calibration, so its camera is the one it was measured with.
+        sources.append("reconstructed" if pixels[-1] is None else "measured")
         release.append(pair["release_xyz_mm"])
         levels.append(pair["level"])
         orientations.append(pair["release_rpy_deg"])
-    camera, release, levels = np.asarray(camera), np.asarray(release), np.asarray(levels, dtype=int)
+    camera_map_xy = np.asarray(camera_map_xy, dtype=float)
+    levels = np.asarray(levels, dtype=int)
+    homography = np.asarray(data["pixel_to_robot_xy"], dtype=np.float64)
+    camera_model = CubeCamera(homography, tuple(data["image_size"]))
+    camera = np.asarray([
+        point if point is not None else camera_model.project(
+            np.array([*xy, (int(level) + 1) * CUBE_SIDE_MM]))
+        for xy, level, point in zip(camera_map_xy, levels, pixels, strict=True)
+    ], dtype=float)
+    release = np.asarray(release, dtype=float)
     table = np.flatnonzero(levels == 0)
     if last is not None:
         table = table[-last:]
     keep = np.concatenate((table, np.flatnonzero(levels > 0)))
+    pixel_sources = Counter(sources[index] for index in keep)
     camera, release, levels = camera[keep], release[keep], levels[keep]
     orientations = [orientations[i] for i in keep]
     if len(table) < MIN_DROP_PAIRS:
@@ -418,7 +446,8 @@ def load_drop_correction(calibration_path: Path, coords_csv: Path,
             f"camera calibration; need at least {MIN_DROP_PAIRS}. Run Calibrate "
             "Drop first."
         )
-    return DropCorrection(camera, release, levels, release_rpy=orientations)
+    return DropCorrection(camera, release, levels, release_rpy=orientations,
+                          pixel_sources=pixel_sources)
 
 
 def preferred_heading(x: float, y: float, table: float, safe_height: float) -> float:

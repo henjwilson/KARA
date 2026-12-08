@@ -25,6 +25,13 @@ one window. Start it with `python launch_kara_gui.py`.
 - Data that must never be deleted: `OpenCV/table_calibration.json`,
   `OpenCV/table_calibration.before_touch.json`, `OpenCV/reach_map.npz`,
   `programs/cartesian_coords.csv`.
+- Drop-calibration profiles (`core/drop_profiles.py`): `Default` is
+  `cartesian_coords.csv` plus the pair sets stored in
+  `table_calibration.json`; each named profile is a folder
+  `programs/drop_profiles/<name>/` with `drops.csv` and `drop_sets.json`.
+  The active profile alone decides what M M counts as tested and what seek's
+  correction is fitted from. Hand-saved poses (C, Y) and Refine always use
+  `cartesian_coords.csv`.
 
 ## Robot safety rules
 

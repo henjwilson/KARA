@@ -51,9 +51,10 @@ class CubeCamera:
 
     def __init__(self, pixel_to_robot: np.ndarray, frame_size: tuple[int, int],
                  side_mm: float = CUBE_SIDE_MM, x_range: tuple[float, float] = (120.0, 320.0),
-                 y_range: tuple[float, float] = (-280.0, 300.0)):
+                 y_range: tuple[float, float] = (-280.0, 300.0),
+                 focal_px: float = FOCAL_PX):
         width, height = frame_size
-        focal = FOCAL_PX * width / 1280.0
+        focal = focal_px * width / 1280.0
         self.K = np.array([[focal, 0.0, width / 2.0], [0.0, focal, height / 2.0], [0.0, 0.0, 1.0]])
         self.side = side_mm
         to_pixel = np.linalg.inv(pixel_to_robot)

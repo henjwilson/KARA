@@ -148,6 +148,10 @@ def test_drop_calibration_to_the_hand_lowering_then_stop(window, sim_station, vi
     page = window.pages[CATEGORIES.index("Cal. Drop")]
     page.parameters[0].setValue(3)
     assert station.settings.drop.points == 3
+    # The run moves at the speeds set on the page when it was planned.
+    page.parameters[4].setValue(0.3)
+    page.parameters[5].setValue(0.1)
+    assert (station.settings.drop.move_speed, station.settings.drop.slow_speed) == (0.3, 0.1)
 
     press(window, qtbot, Qt.Key.Key_M)
     assert station.state().drop.phase == Phase.IDLE

@@ -27,7 +27,7 @@ class CalibratePage(Page):
 
     def __init__(self, station) -> None:
         super().__init__(station)
-        grid = self.section("Markers")
+        grid = self.section("Marker visibility")
         self.markers = {}
         for marker_id in MARKER_IDS:
             x, y, z = MARKER_ROBOT_COORDS_MM[marker_id]
@@ -60,7 +60,7 @@ class CalibratePage(Page):
                              "into the new one through the four markers, as long as the "
                              "markers haven't moved on the table.", "muted"))
 
-        grid = self.section("Saved calibration")
+        grid = self.section("Calibration details", advanced=True)
         self.validity = label()
         self.info = label(name="muted")
         self.pairs = label()

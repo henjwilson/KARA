@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPlainTextEdit, QProgressBar
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QInputDialog, QMessageBox,
+    QPlainTextEdit, QProgressBar,
+)
 
 from core.drop_calibration import RUNNING_PHASES, Phase
 from core.state import StationState
@@ -19,8 +23,8 @@ from gui.tabs import (
     set_text,
 )
 
-ABOUT = ("Each run places the block at points it hasn't logged yet (two in three inside the "
-         "green reach outline, at three gripper headings each) and logs where the camera sees "
+ABOUT = ("Each run places the block at untested points inside the green reach outline "
+         "(three gripper headings per spot) and logs where the camera sees "
          "it. Run it again to add more; a stopped run carries on where it stopped.")
 
 
@@ -30,12 +34,41 @@ class CalibrateDropPage(Page):
     def __init__(self, station) -> None:
         super().__init__(station)
         self.column.addWidget(label(ABOUT, "muted"))
+        profiles = self.section("Calibration profile")
+        self.profile = QComboBox()
+        self.profile.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.profile.activated.connect(
+            lambda index: station.select_drop_profile(self.profile.itemText(index)))
+        add_row(profiles, "Active profile", self.profile,
+                tip="The measurements M M plans around and seek's correction is fitted from")
+        self.profile_info = label(name="muted")
+        add_wide(profiles, self.profile_info)
+        row = QHBoxLayout()
+        self.create_profile = button("Create", lambda: self._ask_name("create"),
+                                     "A new profile with no measurements, made the active one")
+        self.save_profile = button("Save", station.save_drop_profile,
+                                   "Measurements save to the active profile as they are taken; "
+                                   "this writes its files and remembers it for next time")
+        self.view_points = QCheckBox("Show saved points on camera")
+        self.view_points.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.view_points.toggled.connect(station.vision.set_saved_drop_points_visible)
+        self.rename_profile = button("Rename", lambda: self._ask_name("rename"))
+        self.delete_profile = button("Delete", self._delete_profile,
+                                     "Delete the active profile and its measurements")
+        for widget in (self.create_profile, self.save_profile, self.view_points,
+                       self.rename_profile,
+                       self.delete_profile):
+            row.addWidget(widget)
+        row.addStretch()
+        add_wide(profiles, row)
         grid = self.section("Run")
         self.parameters = [
             self.bind(SettingInt(station, "drop.points")),
             self.bind(SettingFloat(station, "drop.safe_height_mm", 5.0, 1, " mm")),
             self.bind(SettingFloat(station, "drop.stop_height_mm", 1.0, 1, " mm")),
             self.bind(SettingInt(station, "drop.level")),
+            self.bind(SettingFloat(station, "drop.move_speed", 0.01)),
+            self.bind(SettingFloat(station, "drop.slow_speed", 0.01)),
         ]
         add_row(grid, "New points", self.parameters[0])
         add_row(grid, "Safe height", self.parameters[1],
@@ -44,13 +77,18 @@ class CalibrateDropPage(Page):
                 tip="TCP height above the table where it waits to be lowered")
         add_row(grid, "Level", self.parameters[3],
                 tip="Cubes under the release; put them there by hand at each point")
+        add_row(grid, "Travel speed", self.parameters[4],
+                tip="Fraction of full speed between points and going home; set before planning")
+        add_row(grid, "Descent and carrying speed", self.parameters[5],
+                tip="Fraction of full speed near the table and while holding the block; "
+                    "set before planning")
         row = QHBoxLayout()
         self.plan = button("Plan points  (M M)", station.plan_drop_calibration,
                            "Works out the next points; nothing moves")
         self.run = button("Run  (Enter)", station.run_drop_calibration,
-                          "Closes the gripper on the block, homes, and starts the points")
+                          "Closes on the block, then drops, homes, measures, and moves on")
         self.finish_point = button("Finish after this point", station.finish_drop_calibration,
-                                   "Ends the run once this point is done and regripped")
+                                   "Ends the run once this point has been measured")
         self.cancel = button("Cancel  (Esc)", station.cancel_drop_calibration,
                              "Stops at once and leaves the arm where it is")
         self.reset = button("Reset", station.reset_drop_calibration)
@@ -93,7 +131,7 @@ class CalibrateDropPage(Page):
         row.addStretch()
         add_wide(grid, row, 3)
 
-        grid = self.section("Plan")
+        grid = self.section("Plan details", advanced=True)
         self.plan_text = QPlainTextEdit()
         self.plan_text.setReadOnly(True)
         self.plan_text.setMinimumHeight(120)
@@ -102,7 +140,57 @@ class CalibrateDropPage(Page):
         add_wide(grid, self.summary, 1)
         self.finish()
 
+    def _ask_name(self, action: str) -> None:
+        if action == "create":
+            title, prompt, text = "New calibration profile", "Name:", ""
+        else:
+            title, prompt = "Rename calibration profile", "New name:"
+            text = self.station.drop_profiles.active.name
+        name, accepted = QInputDialog.getText(self, title, prompt, text=text)
+        if not accepted or not name.strip():
+            return
+        if action == "create":
+            self.station.create_drop_profile(name)
+        else:
+            self.station.rename_drop_profile(name)
+
+    def _delete_profile(self) -> None:
+        name = self.station.drop_profiles.active.name
+        answer = QMessageBox.question(
+            self, "Delete calibration profile",
+            f"Delete '{name}' and all of its drop measurements? This can't be undone.")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.station.delete_drop_profile()
+
+    def _show_profile(self, state: StationState) -> None:
+        profile = state.profile
+        names = [self.profile.itemText(i) for i in range(self.profile.count())]
+        if names != list(profile.names) or self.profile.currentText() != profile.name:
+            with QSignalBlocker(self.profile):
+                self.profile.clear()
+                self.profile.addItems(profile.names)
+                self.profile.setCurrentText(profile.name)
+        if profile.error:
+            text = profile.error
+        else:
+            dates = (f"first {profile.first}, last {profile.last}" if profile.drops
+                     else "none yet")
+            info = state.calibration
+            text = (f"{profile.drops} drop(s) logged: {dates}\n"
+                    f"Seek's correction uses {info.current_pairs + info.carried_pairs} pair(s): "
+                    f"{info.current_pairs} taken with this table map, {info.carried_pairs} "
+                    f"carried over\n{profile.location}")
+        set_note(self.profile_info, text)
+        locked = (state.busy or state.seeking or state.table_calibrating
+                  or state.drop.phase in (Phase.PLANNING, *RUNNING_PHASES))
+        default = profile.name == profile.names[0]
+        for widget in (self.profile, self.create_profile, self.save_profile, self.view_points):
+            widget.setEnabled(not locked)
+        for widget in (self.rename_profile, self.delete_profile):
+            widget.setEnabled(not locked and not default)
+
     def show_state(self, state: StationState) -> None:
+        self._show_profile(state)
         drop = state.drop
         active = drop.phase in (Phase.PLANNING, Phase.READY, *RUNNING_PHASES)
         running = drop.phase in RUNNING_PHASES

@@ -1,63 +1,49 @@
-# KARA GUI Refactor Handoff
+# KARA handoff for Claude Code
 
-## Original objectives
+## Repository state
 
-- Complete repository cleanup and modular refactor.
-- Build a unified PySide6 GUI centered on Camera Station, with a small centered KARA logo, processed camera view centered, dynamic settings directly below it, collapsible console left, and collapsible category navigation right.
-- Select camera settings by default.
-- Preserve robot, vision, seeking, pickup, and calibration functionality.
-- Remove obsolete programs and unnecessary dependencies.
-- Make calibration data portable and persistent while preserving all 107 archived drop calibration pairs and raw measurements.
-- Do not execute physical robot movements during testing.
+- Branch `gui/visual-redesign`, HEAD `608f4de` (`Verified functional baseline before UI redesign`). The working tree has a large uncommitted GUI/core refactor and calibration/data changes; preserve them. No staged changes were reported. Do not reset or clean the tree.
+- Current uncommitted work spans `gui/`, `core/`, `OpenCV/`, tests, docs, `programs/cartesian_coords.csv`, and untracked `core/drop_profiles.py`, `programs/drop_profiles/`, `programs/calibration_backups/`, assets, and snapshot files. See `git status --short` for the complete live list.
+- Never move the physical robot during development. Keep calibration files and raw captures intact. Do not push.
 
-## Architectural decisions observed
+## Implemented: top-center-centric Seek
 
-- `gui/main.py` is a thin window/controller; reusable layout, console, navigation and feature pages are split into `gui/layout.py`, `gui/console_panel.py`, `gui/navigation.py`, and `gui/tabs/`.
-- Shared robot, camera, vision, seeking, calibration, jogging, and state logic is in `core/`.
-- OpenCV table-map logic was extracted to `OpenCV/table_map.py`.
-- Calibration persistence remains JSON/CSV based; verify paths and archived record count before changing it.
+- The measured center of the segmented top face is now the primary camera observation (`raw_top_xy`), rather than a cube-model projection. The projected/model top center (`top_xy`) remains available as a separate estimate.
+- Seek tracking and drop measurement use raw top-center pixels and map those through the table calibration into robot XY. Stable tracking carries the raw center; overlays use the same observation, so displayed points should represent the sampled top face rather than the projected cube center.
+- Measurements can retain the observed top-face box/outline, fitted cube box and fit error, map coordinates, yaw, level/height, crop bounds, and per-frame raw observations. Drop rows store median top pixels, samples, and a calibration snapshot; JPEG crops are stored under the active profile's `drop_observations/<id>/` directory.
+- `core/drop_calibration.py::_json_safe` converts NumPy arrays/scalars recursively before JSON serialization. This fixes the observed `ndarray is not JSON serializable` failure.
+- Existing correction fitting and Seek correction remain enabled. Historical data lacking raw pixels still uses the legacy estimate/reprojection path; it is not magically converted into raw measurements.
 
-## Verified progress at handoff
+## V2 historical reconstruction: method and findings
 
-- Git branch `camera_map`; HEAD `c7f6ed1 GUI_cleanup_backup`, tracking `origin/camera_map`.
-- Large uncommitted cleanup/refactor exists. `git status` shows staged deletions of Waldo Commander files plus untracked `core/`, GUI modules, tests, and development requirements. Do not reset or revert these changes.
-- GUI layout/page modules and `core` services exist. `gui/main.py` imports them.
-- `OpenCV/table_map.py` was extracted and the corresponding `OpenCV/main.py` / `seek_yellow.py` changes should be reviewed for behavior parity.
-- The prior Claude transcript (`~/.claude/projects/-Users-mishaalalali-KARA/febb311c-170b-4ec1-892f-d6497a0a4419.jsonl`) reports 18 tests passing, lint clean, and a headless launch check; these claims have not yet been independently re-run in this continuation.
-- Prior session reported removing obsolete files after reference search. Confirm against git diff and `pyproject.toml` before accepting.
+- V2 history lives in `programs/drop_profiles/V2/drops.csv` and `programs/drop_profiles/V2/drop_sets.json`; the legacy coordinate source is `programs/cartesian_coords.csv`. The two V2 sets contain 155 archived pairs total (102 + 53). These historical CSVs have the original 9-column schema and no stored camera pixels/samples/snapshots.
+- Read-only reverse engineering fitted the existing correction model from archived camera/robot pairs using leave-one-out evaluation (thin-plate correction, with heading/height terms handled by `OpenCV/placement.py`). Result: V2 155 pairs, about 2.9 mm LOO error; Default 109 pairs, about 2.6 mm. These are model-fit estimates from legacy reconstructed camera coordinates—not independently verified raw-pixel accuracy.
+- The 2026-12-08 camera snapshot (`kara-20261208-012408.png`, 1920x1080) was analyzed offline: 44 candidate blocks, 43 usable top fits. Global matching to archived V2 points was ambiguous/poor (median 17.6 mm; only 9/43 under 10 mm and 16/43 under 15 mm). Some near matches map to multiple historical heading records at one site. Without identity labels tying visible blocks to old drops, the image cannot reliably recover historical point identity or raw top centers.
+- `programs/calibration_backups/2026-12-08-before-data-integrity-fixes/` is the checkpoint matching the current calibration/coordinate/V2 archive at its creation. The earlier `before-raw-pixel-mapping` checkpoint is stale (it lacks the later 53-pair V2 set). Compare hashes/content before any migration or write-path change.
 
-## Remaining work
+## Current data formats and important code
 
-- Recover full original requirements and final stopping point from the attached session excerpt and Claude JSONL transcript.
-- Inspect all diffs, staged removals, and untracked files; validate imports and feature parity.
-- Verify all 107 archived drop-calibration pairs and raw measurements remain intact and portable/persistent.
-- Run appropriate non-motion tests and lint; never invoke robot action/program commands.
-- Fix any identified regressions and update this handoff with exact results.
+- `OpenCV/table_calibration.json`: current table homography/plane/markers plus embedded portable drop archive (`drop_sets`). `OpenCV/table_calibration.before_touch.json` is also valuable historical data.
+- CSV rows pair robot release pose (`x_mm...rz_deg`, `level`) with camera evidence. New schema adds `top_px_x`, `top_px_y`, `fit_error_px`, `sample_count`, `raw_samples_json`, and `calibration_snapshot_json`. Old V2 and cartesian rows remain 9-column legacy records.
+- Current counts: `cartesian_coords.csv` 224 rows/109 adjacent pairs, no raw pixels; V2 `drops.csv` 310 rows/155 pairs, no raw pixels; V3 `drops.csv` 6 rows/3 adjacent pairs, all three camera rows have raw pixels, 30 samples, and snapshots. V3 has three robot/camera pair entries. Do not overwrite or migrate these in place without a verified backup.
+- Key flow: `OpenCV/util.py::_find_top_face` finds the face and `detect_colored_blocks` records its raw centroid; `OpenCV/cube_pose.py::fit_cube` and `_apply_pose` retain the separate model fit; `OpenCV/table_map.py::BlockTracker.update` stabilizes observations; `core/vision.py::Vision._track_blocks` and `_measure` produce Seek/measurement data.
+- Persistence/profile path: `core/drop_profiles.py::DropProfiles`; `core/drop_calibration.py::DropCalibration` and `_json_safe`; `core/calibration.py::append_rows`; `OpenCV/drop_pairs.py::current_pairs`, `carried_pairs`, `_pixel_in_current_view`; correction fitting in `OpenCV/placement.py::DropCorrection`, `load_drop_correction`, `plan_seek_pick`.
 
-## Known risks / issues
+## Completed fixes, limits, and failed approaches
 
-- Working tree contains a broad destructive-looking staged deletion set, apparently repository cleanup; preserve it unless proven accidental and required files are missing.
-- `OpenCV/table_calibration.json` and `OpenCV/table_calibration.before_touch.json` are important data and must not be overwritten/deleted during checks.
-- Some launch pages can issue physical robot motion; test only safe/offscreen GUI paths and pure functions.
-- Environment-specific Python/Qt and camera access may constrain GUI screenshot validation.
+- Completed in the current uncommitted work: named profile plumbing and profile-aware calibration/correction loading; atomic CSV/calibration writes; preservation/reprojection of measured pixels across camera views; raw evidence and snapshots on new measurements; green-area-only three-heading drop plans; drop workflow advances to the next point without re-picking the released block; startup initialization order fix for saved points; NumPy-safe JSON serialization.
+- Historical nearest-neighbor/global assignment of unlabeled blocks to V2 points was tested and rejected as unreliable. Do not treat it as a recovered mapping. The old projected cube center is retained only as a distinct model estimate, not the new primary measurement.
+- Current V3 rows show successful persistence after the serialization fix, but no complete fresh V3 calibration or comparative Seek accuracy evaluation is recorded.
+- No confirmed current hardware-link diagnosis is available from this handoff. Physical camera/arm behavior remains to be checked by the user with normal machine safeguards.
 
-## Important locations
+## Top-center reconstruction of historical pairs (Claude Code, 2026-12-08)
 
-- GUI entrypoint: `launch_kara_gui.py`
-- GUI: `gui/main.py`, `gui/layout.py`, `gui/navigation.py`, `gui/console_panel.py`, `gui/tabs/`
-- Shared logic: `core/`
-- Vision mapping: `OpenCV/table_map.py`, `OpenCV/table_fit.py`, `OpenCV/drop_pairs.py`
-- Calibration data: `OpenCV/table_calibration.json`, `OpenCV/table_calibration.before_touch.json`, `OpenCV/drop_pairs.csv` (if present)
-- Dependencies: `pyproject.toml`, `requirements-kara-gui.txt`, `requirements-dev.txt`
+- Legacy camera rows store `map_xy(contact_xy)`: the table point under the top face. Projecting it at `(level+1)*15 mm` through the camera of its own calibration (`drop_pairs.reconstructed_pixel`) gives the top-face pixel; on `kara-20261208-012408.png` this lands 0.744 mm mean / 1.80 mm max from the segmented top face (43 blocks; `tests/test_top_center.py`).
+- Archived pair sets now keep their calibration's camera (`calibration_snapshot`, written by `archive_pairs`). V2's two sets were given theirs, matched exactly by marker spots: 102 pairs <- 2026-12-08T03:53:15Z, 53 <- 06:35:01Z. Only that key was added; originals and the historical calibrations are in `programs/calibration_backups/2026-12-08-before-top-center-reconstruction/`.
+- The correction reports each pair's top-face pixel as measured, reconstructed (own camera, carried into today's view by `_pixel_in_current_view`, no marker-similarity shift on top) or estimated (today's camera; sets without a snapshot, e.g. Default's older one). V2: 0 / 155 / 0. Reconstructed pixels differ from the previous estimates by 0.07 mm mean, so V2's 2.9 mm leave-one-out error is unchanged.
+- New drop measurements log world XY as `on_plane(raw top pixel, (level+1)*side)`, so they reproject exactly onto their stored pixel. Hand-logged Y rows (table Refine) still use `contact_xy`.
 
-## Continuation verification (2026-12-07)
+## Latest verification and next steps
 
-- Used the existing `.venv/bin/python` (Python 3.12); did not recreate it.
-- Compared `OpenCV/table_calibration.json` with `git show c7f6ed1:OpenCV/table_calibration.json`: parsed JSON equality is `True`, including all metadata and raw values. It contains one archived set with four marker spots and exactly 107 pairs. Each pair retains camera XY, release XYZ, release RPY, and level (963 scalar measurements across the records). The comparison did not write to calibration files.
-- Ran `.venv/bin/python -m pytest -q`: **19 passed** (114.56 s); this suite uses its fake-serial simulator and mock camera fixtures. No physical robot movement was run.
-- Ran `.venv/bin/ruff check .`: **All checks passed**.
-- Captured offscreen category screenshots using the project fixture; category navigation test passed. PNGs are in `/tmp/kara-gui-categories/` (Camera, Main, Seek/Pick, Calibrate, Cal. Drop, Detection, Workspace, Connection). Inspected Camera and Cal. Drop screenshots; Camera settings are below the processed-camera viewport, initial category is Camera, console/navigation are on left/right, and STOP remains visible. The no-camera state in the screenshot is the centered placeholder expected for offscreen/no-device context; category test used a mock camera.
-- Current GUI page set maps Camera Station workflows across Camera, Main, Seek/Pick, Calibrate, Cal. Drop, Detection, Workspace and Connection. Original Camera Station behavior included live camera controls, exposure/focus, jogging, home/gripper/stop, table calibration, seek/pick, drop calibration, workspace/reach map, camera detections and coordinate logging; corresponding pages/services exist in `gui/tabs/` and `core/`. Exact physical-device parity remains hardware-dependent and must be verified safely on the robot.
-- Dependencies documented in README and requirements files: GUI/runtime requirements in `requirements-kara-gui.txt`; test/lint additions in `requirements-dev.txt`. USB camera controls require system `libusb` as noted in requirements. This continuation did not perform a fresh isolated pip install because the user supplied a repaired, fully provisioned environment; installation reproducibility remains a separate check.
-- No additional feature or layout regression was identified during screenshot review. Repository removals remain as pre-existing staged changes; no reset/revert was performed.
-- Generated and inspected an eight-category offscreen contact sheet at `/tmp/kara-gui-categories/contact-sheet.png`; every page loaded and showed its own settings while retaining the shared camera, console, navigation and STOP layout.
+- Latest recorded targeted checks after the JSON fix: `.venv/bin/python -m py_compile core/drop_calibration.py`, `.venv/bin/ruff check core/drop_calibration.py`, and `git diff --check -- core/drop_calibration.py` passed. A read-only NumPy-to-JSON serialization check passed. Earlier broad module compile/Ruff checks passed. No fresh full test-suite run is recorded for the latest changes; older full-suite result (before this data-integrity work) was 19 passed. No physical robot motion was run by the assistant.
+- Next: inspect `git status` and diffs before edits; confirm active profile/paths and the three V3 pairs load correctly offline; add tests around raw-vs-projected top centers, profile switching, and crash-safe paired CSV persistence using mocks; run Ruff and safe mocked tests. Then gather more labeled V3 raw measurements and compare correction/Seek predictions against measured outcomes before relying on them. Keep V2 unchanged as the historical baseline.

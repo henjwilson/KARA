@@ -126,7 +126,7 @@ class ConnectionPage(Page):
         self.activity = label(name="value")
         add_wide(grid, self.activity, 2)
 
-        grid = self.section("Environment")
+        grid = self.section("Connection Configuration · environment", advanced=True)
         paths = station.paths
         add_wide(grid, label(
             f"Python {sys.version.split()[0]} on {platform.system()} {platform.machine()}   "
@@ -134,6 +134,7 @@ class ConnectionPage(Page):
             f"parol6 {version('parol6')}\n"
             f"Settings: {station.store.path}\n"
             f"Calibration: {paths.calibration}\nCoordinates: {paths.coords_csv}\n"
+            f"Calibration profiles: {paths.drop_profiles}\n"
             f"Reach map: {paths.reach_map}\nSnapshots: {paths.snapshots}", "muted"), 0)
         self.finish()
 

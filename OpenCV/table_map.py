@@ -23,6 +23,13 @@ from util import robust_yaw
 
 
 DEFAULT_CALIBRATION = Path(__file__).with_name("table_calibration.json")
+
+
+def _write_calibration(path: Path, data: dict) -> None:
+    """Replace the calibration only after its complete JSON is on disk."""
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
 COORDS_CSV = Path(__file__).resolve().parent.parent / "programs" / "cartesian_coords.csv"
 # A camera row and a robot row this close (mm) are the same block.
 REFINE_PAIR_MM = 40.0
@@ -202,7 +209,7 @@ def calibrate(
         "drop_sets": drop_sets,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(calibration, indent=2) + "\n", encoding="utf-8")
+    _write_calibration(path, calibration)
     size_note = "given" if marker_size_mm else "measured — compare with a ruler"
     print(f"Saved calibration to {path}")
     print(f"Marker size: {fit.marker_size_mm:.1f} mm ({size_note})")
@@ -337,7 +344,7 @@ def refine_calibration(path: Path, coords_csv: Path = COORDS_CSV) -> None:
         "mean_error_after_mm": float(after.mean()),
         "held_out_error_mm": float(np.mean(held_out)),
     })
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _write_calibration(path, data)
     print(f"Saved refined calibration to {path}. Camera rows saved from now on "
           "use the refined map; older ones are ignored by the next refine.")
 
@@ -387,8 +394,9 @@ class BlockTracker:
     Each reported block gets ``steady_contact_xy``: the median ``contact_xy``
     over the last ``confirm_frames`` frames, using only frames where the top
     face was found, since the no-top-face fallback can be off by about half
-    the block's height. It is None until at least half of those frames found
-    the top face.
+    the block's height. ``steady_top_xy`` is the matching median of the raw
+    segmented top-face centers. Each is None until at least half of those
+    frames found the top face.
     """
 
     def __init__(self, confirm_frames: int, max_jump_px: float = 25.0, yaw_of=None,
@@ -408,6 +416,7 @@ class BlockTracker:
             center = np.asarray(block["center_xy"])
             hits = 1
             history: deque = deque(maxlen=self.confirm_frames)
+            top_history: deque = deque(maxlen=self.confirm_frames)
             yaws: deque = deque(maxlen=self.confirm_frames)
             levels: deque = deque(maxlen=self.confirm_frames)
             same_color = [t for t in unmatched if t["block"]["color"] == block["color"]]
@@ -416,8 +425,11 @@ class BlockTracker:
                 if np.linalg.norm(track["center"] - center) <= self.max_jump_px:
                     unmatched = [t for t in unmatched if t is not track]
                     hits, history, yaws = track["hits"] + 1, track["history"], track["yaws"]
+                    top_history = track["top_history"]
                     levels = track["levels"]
             history.append(block["contact_xy"] if block["top_found"] else None)
+            top_history.append(block.get("raw_top_xy", block["top_xy"])
+                               if block["top_found"] else None)
             if "level" in block:
                 levels.append(block["level"])
                 block["level"] = int(np.median(levels))
@@ -435,7 +447,13 @@ class BlockTracker:
                 tuple(float(v) for v in np.median(top_samples, axis=0))
                 if 2 * len(top_samples) >= self.confirm_frames else None
             )
+            top_samples = [xy for xy in top_history if xy is not None]
+            block["steady_top_xy"] = (
+                tuple(float(v) for v in np.median(top_samples, axis=0))
+                if 2 * len(top_samples) >= self.confirm_frames else None
+            )
             tracks.append({"center": center, "hits": hits, "history": history,
+                           "top_history": top_history,
                            "yaws": yaws, "levels": levels, "block": block})
         self.tracks = tracks
         return [t["block"] for t in tracks if t["hits"] >= self.confirm_frames]

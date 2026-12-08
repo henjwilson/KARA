@@ -19,7 +19,7 @@ class DetectionPage(Page):
 
     def __init__(self, station) -> None:
         super().__init__(station)
-        grid = self.section("Filtering")
+        grid = self.section("Advanced Detection", advanced=True)
         add_row(grid, "Minimum area", self.bind(SettingFloat(
             station, "vision.min_area_px", 50.0, 0, " px")),
             tip="Smaller color blobs are noise")

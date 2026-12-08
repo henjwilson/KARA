@@ -7,6 +7,7 @@ blocks. It belongs to the station's vision thread; other threads read its
 
 from __future__ import annotations
 
+import csv
 import logging
 import math
 import threading
@@ -18,6 +19,7 @@ import cv2
 import numpy as np
 
 import core  # noqa: F401  (puts OpenCV/ on the import path)
+from core.drop_profiles import DropProfiles
 from core.settings import BLOCK_COLORS, DataPaths, VisionSettings
 from cube_pose import CubeCamera
 from placement import CorrectionUnavailable, load_drop_correction
@@ -32,7 +34,6 @@ from table_map import (
     detect_markers,
     load_calibration,
     make_aruco_detector,
-    map_xy,
     marker_overlay,
 )
 from util import block_yaw, detect_colored_blocks, mean_yaw
@@ -83,6 +84,12 @@ class VisionStatus:
     processing_ms: float = 0.0
 
 
+def top_pixel(block: dict) -> tuple[float, float]:
+    """The measured center of a block's top face; the fitted estimate only
+    when no top face was segmented."""
+    return block.get("raw_top_xy") or block["top_xy"]
+
+
 class Measurement:
     """Drop calibration's request for where the camera sees the released block."""
 
@@ -95,21 +102,31 @@ class Measurement:
         self.skip = MEASURE_SKIP_FRAMES
         self.deadline: float | None = None
         self.xy: list[tuple[float, float]] = []
+        self.top_pixels: list[tuple[float, float]] = []
+        self.fit_errors: list[float] = []
         self.yaws: list[float] = []
-        self.result: tuple[float, float, float] | None = None
+        self.raw_samples: list[dict] = []
+        self.raw_crops: list[np.ndarray] = []
+        self.result: tuple[float, float, float, float, float, float,
+                           list[dict], list[np.ndarray]] | None = None
         self.done = threading.Event()
 
     def finish(self) -> None:
         if len(self.xy) >= self.wanted:
             x, y = np.median(np.asarray(self.xy), axis=0)
-            self.result = (float(x), float(y), mean_yaw(self.yaws))
+            px, py = np.median(np.asarray(self.top_pixels), axis=0)
+            self.result = (float(x), float(y), mean_yaw(self.yaws), float(px), float(py),
+                           float(np.median(self.fit_errors)), list(self.raw_samples),
+                           list(self.raw_crops))
         self.done.set()
 
 
 class Vision:
-    def __init__(self, settings: VisionSettings, paths: DataPaths) -> None:
+    def __init__(self, settings: VisionSettings, paths: DataPaths,
+                 profiles: DropProfiles) -> None:
         self.settings = settings
         self.paths = paths
+        self.profiles = profiles
         self.dictionary = settings.dictionary
         self.detector = make_aruco_detector(settings.dictionary)
         self.tracker = self._new_tracker()
@@ -126,6 +143,8 @@ class Vision:
         self.blocks: list[dict] = []
         self.measurement: Measurement | None = None
         self.status = VisionStatus()
+        self.show_saved_drop_points = False
+        self.saved_drop_points: tuple[tuple[float, float, float], ...] = ()
 
     def _new_tracker(self) -> BlockTracker:
         s = self.settings
@@ -171,6 +190,7 @@ class Vision:
         homography = calibration["pixel_to_robot_xy"]
         self.calibration = calibration
         self.cube_camera = CubeCamera(homography, frame_size)
+        self.saved_drop_points = self._read_saved_drop_points()
         self.border_extension = border_extension(calibration, self.paths.reach_map)
         self.border = work_border(cv2.convexHull(np.asarray(
             [m["image_xy"] for m in calibration["markers"]], dtype=np.float32
@@ -181,14 +201,17 @@ class Vision:
                                                      cv2.CHAIN_APPROX_SIMPLE)
         changes.update(calibration_ok=True, reach_ok=self.reach_mask is not None,
                        calibration_message=f"Loaded {self.paths.calibration.name}.")
+        profile = self.profiles.active
         try:
-            self.correction = load_drop_correction(self.paths.calibration, self.paths.coords_csv,
-                                                   self.settings.drop_pairs or None)
+            self.correction = load_drop_correction(self.paths.calibration, profile.csv,
+                                                   self.settings.drop_pairs or None,
+                                                   profile.stored_sets())
         except (CorrectionUnavailable, *DATA_ERRORS) as exc:
-            log.warning("%s", exc)
-            changes["correction_message"] = str(exc)
+            message = f"Profile '{profile.name}': {exc}"
+            log.warning("%s", message)
+            changes["correction_message"] = message
         else:
-            summary = self.correction.summary()
+            summary = f"Profile '{profile.name}': {self.correction.summary()}"
             log.info("%s", summary)
             changes.update(correction_ok=True, correction_message=summary)
         self._set(**changes)
@@ -197,13 +220,22 @@ class Vision:
         """A new calibration was saved: the old marker positions no longer matter."""
         self.shift_warned = False
 
+    def set_saved_drop_points_visible(self, visible: bool) -> None:
+        """Show or hide the active profile's measured drops on the camera view."""
+        self.show_saved_drop_points = visible
+
+    def refresh_saved_drop_points(self) -> None:
+        """Reload active-profile overlays after a drop has been measured."""
+        self.saved_drop_points = self._read_saved_drop_points()
+
     def to_table(self, pixels: np.ndarray) -> np.ndarray:
-        xy = project(self.calibration["pixel_to_robot_xy"], pixels)
-        return self.correction.to_robot_points(xy) if self.correction else xy
+        return project(self.calibration["pixel_to_robot_xy"], pixels)
 
     def to_robot(self, pixel_xy: tuple[float, float], height: float = 0.0) -> tuple[float, float]:
-        xy = map_xy(pixel_xy, self.calibration["pixel_to_robot_xy"])
-        return self.correction.to_robot(xy, height) if self.correction else xy
+        if self.correction:
+            return self.correction.to_robot(pixel_xy, height)
+        xyz = self.cube_camera.on_plane(pixel_xy, height + self.cube_camera.side)
+        return float(xyz[0]), float(xyz[1])
 
     # -- Each frame ------------------------------------------------------------------------
 
@@ -220,6 +252,8 @@ class Vision:
         s = self.settings
         detections = detect_markers(frame, self.detector)
         view = frame.copy()
+        if self.show_saved_drop_points and self.calibration is not None:
+            self._draw_saved_drop_points(view)
         if s.show_reach and self.reach_mask is not None:
             cv2.polylines(view, self.reach_outline, True, REACH_BGR, 2)
         if s.show_markers:
@@ -234,7 +268,7 @@ class Vision:
                                                    self.shift_warned)
             shift = self._camera_shift(detections)
             self.border = work_border(aruco_border(detections, self.border),
-                                      self.border_extension)
+                                      self.border_extension, detections)
             if s.show_border:
                 cv2.polylines(view, [np.rint(self.border).astype(np.int32)], True, BORDER_BGR, 2)
             target = self._track_blocks(detected, view, busy, sought, done, seen, pick_stacked)
@@ -248,6 +282,51 @@ class Vision:
                   camera_shift_px=shift,
                   processing_ms=(time.perf_counter() - started) * 1000.0)
         return view, target, detections
+
+    def _read_saved_drop_points(self) -> tuple[tuple[float, float, float], ...]:
+        """Camera-map XY and gripper heading for paired drops in the active profile."""
+        path = self.profiles.active.csv
+        if not path.is_file():
+            return ()
+        try:
+            with path.open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+        except (OSError, csv.Error):
+            return ()
+        drops = []
+        for robot, camera in zip(rows, rows[1:], strict=False):
+            if (robot.get("source") != "robot" or camera.get("source") != "camera"
+                    or robot.get("timestamp") != camera.get("timestamp")
+                    or not robot.get("level")):
+                continue
+            try:
+                rpy = [float(robot[k]) for k in ("rx_deg", "ry_deg", "rz_deg")]
+                from placement import _heading
+                heading = _heading(rpy)
+                if camera.get("top_px_x") and camera.get("top_px_y"):
+                    px, py = float(camera["top_px_x"]), float(camera["top_px_y"])
+                else:
+                    px, py = float(camera["x_mm"]), float(camera["y_mm"])
+                    px, py = self._legacy_top_pixel(px, py, int(robot.get("level") or 0))
+                drops.append((px, py, heading))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return tuple(drops)
+
+    def _draw_saved_drop_points(self, frame: np.ndarray) -> None:
+        for x, y, angle in self.saved_drop_points:
+            px, py = int(round(x)), int(round(y))
+            if not (0 <= px < frame.shape[1] and 0 <= py < frame.shape[0]):
+                continue
+            cv2.circle(frame, (px, py), 7, (255, 0, 255), 2)
+            cv2.putText(frame, f"{angle:.0f} deg", (px + 8, py - 5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 2)
+
+    def _legacy_top_pixel(self, x: float, y: float, level: int) -> tuple[float, float]:
+        """Approximate historical top pixels for rows that only saved table XY."""
+        from cube_pose import CUBE_SIDE_MM
+        return tuple(float(v) for v in self.cube_camera.project(
+            np.array([x, y, (level + 1) * CUBE_SIDE_MM])))
 
     def _camera_shift(self, detections: list[dict]) -> float | None:
         saved = {m["id"]: np.asarray(m["image_xy"]) for m in self.calibration["markers"]}
@@ -269,13 +348,14 @@ class Vision:
         raw = [b for b in detected if self.inside_border(b)]
         self.blocks = self.tracker.update(raw)
         if not busy:
-            seen([self.to_robot(b["contact_xy"]) for b in raw if b["color"] in sought])
+            seen([self.to_robot(top_pixel(b), b.get("height_mm", 0.0))
+                  for b in raw if b["color"] in sought and b.get("top_found")])
         target, leftmost = None, float("inf")
         tops, infos = [], []
         for block in self.blocks:
-            steady = block["steady_contact_xy"]
+            steady = block["steady_top_xy"]
             height = block.get("height_mm", 0.0)
-            x, y = self.to_robot(steady or block["contact_xy"], height)
+            x, y = self.to_robot(steady or top_pixel(block), height)
             is_sought = block["color"] in sought
             finished = is_sought and done(x, y)
             yaw = block["steady_yaw"]
@@ -288,7 +368,7 @@ class Vision:
                 if finished:
                     color = DONE_BGR
                 cv2.polylines(view, [np.rint(outline).astype(np.int32)], True, color, 2)
-                tx, ty = block["top_xy"]
+                tx, ty = top_pixel(block)
                 cv2.circle(view, (round(tx), round(ty)), 5, dot, -1)
             if not steady:
                 text = f"{block['color']} no good fit"
@@ -349,14 +429,41 @@ class Vision:
                                                camera=self.cube_camera):
                 if not block["top_found"] or block["level"] != request.level:
                     continue
-                xy = map_xy(block["contact_xy"], homography)
+                # The table point under the top face's center, as legacy rows
+                # recorded it, but from the measured top face itself.
+                xy = tuple(float(v) for v in self.cube_camera.on_plane(
+                    block["raw_top_xy"], (request.level + 1) * self.cube_camera.side))
                 distance = math.dist(xy, request.near_xy)
                 if distance <= SEARCH_RADIUS_MM:
                     candidates.append((distance, xy, block))
             if candidates:
                 _, xy, block = min(candidates, key=lambda c: c[0])
+                yaw = block_yaw(block, lambda pixels: project(homography, pixels))
                 request.xy.append(xy)
-                request.yaws.append(block_yaw(block, lambda pixels: project(homography, pixels)))
+                raw_center = block["raw_top_xy"]
+                request.top_pixels.append(raw_center)
+                request.fit_errors.append(float(block.get("fit_error_px", 0.0)))
+                request.yaws.append(yaw)
+                left, top, right, bottom = (int(v) for v in block["bbox"])
+                pad = max(24, int(max(right - left, bottom - top) * 0.75))
+                left, top = max(0, left - pad), max(0, top - pad)
+                right, bottom = min(frame.shape[1], right + pad), min(frame.shape[0], bottom + pad)
+                request.raw_crops.append(frame[top:bottom, left:right].copy())
+                request.raw_samples.append({
+                    "elapsed_s": round(max(
+                        0.0, time.monotonic() - (request.deadline - request.timeout_s)), 3),
+                    "top_px": [float(v) for v in raw_center],
+                    "raw_top_box_px": np.asarray(block["raw_top_box"], dtype=float).tolist(),
+                    "fitted_cube_box_px": np.asarray(block["top_box"], dtype=float).tolist(),
+                    "top_outline_px": np.asarray(block["outline"], dtype=float).tolist(),
+                    "map_xy_mm": [float(v) for v in xy],
+                    "yaw_deg": float(yaw),
+                    "fit_error_px": float(block.get("fit_error_px", 0.0)),
+                    "confidence": float(block.get("confidence", 0.0)),
+                    "level": int(block["level"]),
+                    "height_mm": float(block.get("height_mm", 0.0)),
+                    "crop_bounds_px": [left, top, right, bottom],
+                })
                 cv2.polylines(view, [np.rint(block["top_box"]).astype(np.int32)],
                               True, HUD_BGR, 2)
         if len(request.xy) >= request.wanted or time.monotonic() >= request.deadline:

@@ -92,6 +92,13 @@ class DropCalSettings:
     safe_height_mm: float = 50.0
     stop_height_mm: float = 10.0
     level: int = 0
+    # Fraction of full speed for travel and joint moves. Slow: hard starts and
+    # stops make the steppers skip.
+    move_speed: float = 0.15
+    # Near the table, and while carrying or releasing the block.
+    slow_speed: float = 0.06
+    # The active drop-calibration profile.
+    profile: str = "Default"
 
 
 @dataclass
@@ -146,6 +153,8 @@ LIMITS: dict[str, tuple[float, float]] = {
     "drop.safe_height_mm": (20.0, 150.0),
     "drop.stop_height_mm": (2.0, 100.0),
     "drop.level": (0, 3),
+    "drop.move_speed": (0.02, 0.5),
+    "drop.slow_speed": (0.02, 0.3),
     "jog.speed": (0.05, 1.0),
     "jog.accel": (0.05, 1.0),
     "connection.port": (1, 65535),
@@ -224,9 +233,12 @@ def check_drop_pose(pose) -> list[float] | None:
 class DataPaths:
     """Calibration and robot data, kept with the repo."""
     calibration: Path = OPENCV_DIR / "table_calibration.json"
+    # Poses saved by hand, and the Default profile's drop measurements.
     coords_csv: Path = REPO_ROOT / "programs" / "cartesian_coords.csv"
     reach_map: Path = OPENCV_DIR / "reach_map.npz"
     snapshots: Path = REPO_ROOT / "snapshots"
+    # One folder per named drop-calibration profile.
+    drop_profiles: Path = REPO_ROOT / "programs" / "drop_profiles"
 
 
 class SettingsStore:

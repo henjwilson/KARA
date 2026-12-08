@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter
+from pathlib import Path
+
+from PySide6.QtCore import QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from core.station import Station
 from gui import theme
 
 REFRESH_MS = 33
+OFFLINE_PLACEHOLDER = QImage(str(Path(__file__).resolve().parents[1]
+                                 / "assets" / "camera_offline_placeholder.png"))
 
 
 class CameraView(QWidget):
@@ -66,12 +70,35 @@ class CameraView(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#000000"))
+        # Paint the letterbox area with the workspace surface, then clip the
+        # actual fitted image. The processed frame already contains its
+        # detection overlays, so one clip rounds both without touching pixels
+        # or adding work to the camera processing path.
+        painter.fillRect(self.rect(), QColor(theme.PANEL))
         if self._image is not None:
+            rect = self.image_rect()
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(rect), 12, 12)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setClipPath(path)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(self.image_rect(), self._image)
+            painter.drawImage(rect, self._image)
         else:
             status = self.station.camera.status
+            if status.state == "stopped" and not OFFLINE_PLACEHOLDER.isNull():
+                size = OFFLINE_PLACEHOLDER.size().scaled(
+                    self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+                rect = QRect((self.width() - size.width()) // 2,
+                             (self.height() - size.height()) // 2,
+                             size.width(), size.height())
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(rect), 13, 13)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setClipPath(path)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawImage(rect, OFFLINE_PLACEHOLDER)
+                painter.end()
+                return
             text = status.message or {"stopped": "Camera stopped",
                                       "opening": "Opening camera..."}.get(status.state, "")
             painter.setPen(QColor(theme.MUTED))

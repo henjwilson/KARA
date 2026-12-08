@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from core.calibration import CalibrationInfo
 from core.camera import CameraStatus
 from core.drop_calibration import DropCalStatus
+from core.drop_profiles import ProfileStatus
 from core.robot import RobotStatus
 from core.vision import VisionStatus
 
@@ -19,6 +20,7 @@ class StationState:
     robot: RobotStatus
     drop: DropCalStatus
     calibration: CalibrationInfo
+    profile: ProfileStatus
     connected: bool
     motion_enabled: bool
     busy: bool

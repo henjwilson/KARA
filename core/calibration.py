@@ -7,11 +7,14 @@ and camera rows (blocks the camera measured). Rows are only ever appended.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -20,9 +23,16 @@ from drop_pairs import carried_pairs, current_pairs
 from placement import table_z
 from table_map import CALIBRATION_FRAMES, MARKER_ROBOT_COORDS_MM, map_xy
 
-log = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from core.drop_profiles import DropProfile
 
-CSV_HEADER = ("timestamp", "x_mm", "y_mm", "z_mm", "rx_deg", "ry_deg", "rz_deg", "source", "level")
+log = logging.getLogger(__name__)
+_APPEND_LOCKS: dict[Path, threading.Lock] = {}
+_APPEND_LOCKS_GUARD = threading.Lock()
+
+CSV_HEADER = ("timestamp", "x_mm", "y_mm", "z_mm", "rx_deg", "ry_deg", "rz_deg",
+              "source", "level", "top_px_x", "top_px_y", "fit_error_px",
+              "sample_count", "raw_samples_json", "calibration_snapshot_json")
 
 
 def timestamp() -> str:
@@ -30,24 +40,31 @@ def timestamp() -> str:
 
 
 def append_rows(path: Path, rows: list[tuple]) -> bool:
-    """Append rows to the coordinate log, first bringing an older header up to
+    """Append complete rows atomically, first bringing an older header up to
     date. False, with the reason logged, if it can't be written."""
     try:
-        if not path.exists() or path.stat().st_size == 0:
+        resolved = path.resolve()
+        with _APPEND_LOCKS_GUARD:
+            lock = _APPEND_LOCKS.setdefault(resolved, threading.Lock())
+        with lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(",".join(CSV_HEADER) + "\n", encoding="utf-8")
-        else:
-            text = path.read_text(encoding="utf-8")
-            header, _, rest = text.partition("\n")
-            columns = header.rstrip("\r").split(",")
-            missing = [c for c in CSV_HEADER if c not in columns]
-            fixed = ",".join(columns + missing) + "\n" + rest if missing else text
-            if not fixed.endswith("\n"):
-                fixed += "\n"
-            if fixed != text:
-                path.write_text(fixed, encoding="utf-8")
-        with path.open("a", newline="", encoding="utf-8") as coords_file:
-            csv.writer(coords_file).writerows(rows)
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if not text:
+                text = ",".join(CSV_HEADER) + "\n"
+            else:
+                header, separator, rest = text.partition("\n")
+                columns = header.rstrip("\r").split(",")
+                missing = [column for column in CSV_HEADER if column not in columns]
+                text = ",".join(columns + missing) + "\n" + rest if missing else text
+                if not separator:
+                    text += "\n"
+                if not text.endswith("\n"):
+                    text += "\n"
+            appended = io.StringIO(newline="")
+            csv.writer(appended).writerows(rows)
+            temporary = path.with_suffix(path.suffix + ".tmp")
+            temporary.write_text(text + appended.getvalue(), encoding="utf-8")
+            temporary.replace(path)
     except OSError as exc:
         log.error("Could not save coordinates to %s: %s", path, exc)
         return False
@@ -130,12 +147,13 @@ class CalibrationInfo:
     stored_pairs: int = 0
 
 
-def calibration_info(calibration_path: Path, coords_csv: Path) -> CalibrationInfo:
-    """What the saved calibration file says about itself, for display."""
+def calibration_info(calibration_path: Path, profile: DropProfile) -> CalibrationInfo:
+    """What the saved calibration file says about itself, for display, with
+    the drop pairs of ``profile``."""
     if not calibration_path.is_file():
         return CalibrationInfo(False, "No table calibration saved yet.")
     try:
-        data = json.loads(calibration_path.read_text(encoding="utf-8"))
+        data = profile.with_stored_sets(json.loads(calibration_path.read_text(encoding="utf-8")))
         width, height = data["image_size"]
         lines = [
             f"Made {data.get('created_utc', '?')} at {width}x{height}, "
@@ -152,7 +170,7 @@ def calibration_info(calibration_path: Path, coords_csv: Path) -> CalibrationInf
                          f"{last['mean_error_after_mm']:.1f} mm")
         stored = sum(len(s["pairs"]) for s in data.get("drop_sets", []))
         carried = len(carried_pairs(data)[0]) if data.get("version") == 3 else 0
-        current = len(current_pairs(data, coords_csv)) if data.get("version") == 3 else 0
+        current = len(current_pairs(data, profile.csv)) if data.get("version") == 3 else 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return CalibrationInfo(True, f"Calibration file unreadable: {exc}")
     return CalibrationInfo(True, "\n".join(lines), carried, current, stored)

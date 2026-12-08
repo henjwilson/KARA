@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -41,28 +42,44 @@ class Page(QWidget):
     def __init__(self, station: Station) -> None:
         super().__init__()
         self.station = station
+        self.setObjectName("settingsPage")
         self.bound: list = []
         self.column = QVBoxLayout(self)
-        self.column.setContentsMargins(10, 8, 10, 10)
-        self.column.setSpacing(8)
-        heading = QLabel(self.title)
-        heading.setObjectName("pageTitle")
-        self.column.addWidget(heading)
+        self.column.setContentsMargins(20, 16, 20, 20)
+        self.column.setSpacing(24)
+        # Category selection already names the page; omit a duplicate title.
 
-    def section(self, title: str) -> QGridLayout:
-        """A titled box; returns its grid for the caller to fill."""
-        label = QLabel(title)
-        label.setObjectName("sectionTitle")
+    def section(self, title: str, *, advanced: bool = False) -> QGridLayout:
+        """Add a lightly grouped section; advanced sections disclose on demand."""
         frame = QFrame()
         frame.setObjectName("section")
         grid = QGridLayout(frame)
-        grid.setContentsMargins(8, 6, 8, 8)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(4)
+        grid.setContentsMargins(16, 12, 16, 12)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(12)
         # An empty last column takes the spare width, so fields keep their size.
         grid.setColumnStretch(SPARE_COLUMN, 1)
-        self.column.addWidget(label)
+        if advanced:
+            toggle = QToolButton()
+            toggle.setText(title)
+            toggle.setObjectName("sectionToggle")
+            toggle.setCheckable(True)
+            toggle.setChecked(False)
+            toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            toggle.setArrowType(Qt.ArrowType.RightArrow)
+            def set_expanded(open_: bool) -> None:
+                frame.setVisible(open_)
+                toggle.setArrowType(Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow)
+
+            toggle.toggled.connect(set_expanded)
+            self.column.addWidget(toggle)
+        else:
+            heading = QLabel(title)
+            heading.setObjectName("sectionTitle")
+            self.column.addWidget(heading)
         self.column.addWidget(frame)
+        if advanced:
+            frame.hide()
         return grid
 
     def bind(self, widget):

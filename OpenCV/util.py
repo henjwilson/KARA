@@ -138,7 +138,8 @@ def detect_colored_blocks(
     center lies inside it, or within ``border_margin`` pixels outside it,
     are kept.
 
-    ``top_xy`` is the image center of the block's top face. The calibration
+    ``raw_top_xy`` is the measured contour centroid of the bright top face.
+    ``top_xy`` is the fitted cube model's projected top center. The calibration
     maps the table plane, so ``contact_xy`` is the table point directly
     below it: the visible blob is the top face plus its own copy shifted to
     the bottom face, so the blob's center lies halfway between the top and
@@ -194,10 +195,13 @@ def detect_colored_blocks(
             top_box, outline = (None, contour.reshape(-1, 2)) if top_face is None else top_face
             if top_box is None:
                 top_xy = contact_xy = _rect_contact_xy(box)
+                raw_top_xy = None
             else:
                 top_center = _centroid(top_box)
                 blob_center = _centroid(cv2.convexHull(contour))
                 top_xy = tuple(float(v) for v in top_center)
+                raw_top_xy = tuple(float(v) for v in
+                                    _centroid(outline.reshape(-1, 1, 2)))
                 contact_xy = tuple(float(v) for v in 2 * blob_center - top_center)
             detections.append(
                 {
@@ -209,6 +213,8 @@ def detect_colored_blocks(
                     "bbox": (int(left), int(top), int(right), int(bottom)),
                     "top_found": top_box is not None,
                     "top_box": top_box,
+                    "raw_top_box": None if top_box is None else top_box.copy(),
+                    "raw_top_xy": raw_top_xy,
                     "outline": outline,
                     "contour": contour.reshape(-1, 2),
                     "top_xy": top_xy,

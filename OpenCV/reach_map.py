@@ -98,12 +98,35 @@ def _spread(candidates: np.ndarray) -> list[tuple[float, float]]:
     return [(float(x), float(y)) for x, y in candidates[order]]
 
 
-def work_border(border: np.ndarray, extension: np.ndarray | None) -> np.ndarray:
-    """The marker border, reaching out to the far edge of the area if given."""
+def work_border(border: np.ndarray, extension: np.ndarray | None,
+                detections: list[dict] | None = None) -> np.ndarray:
+    """Extend the ID 5–11 and ID 8–2 lines to the reach-map far edge."""
     if extension is None:
         return border
-    points = np.concatenate((np.reshape(border, (-1, 2)), extension))
-    return cv2.convexHull(points.astype(np.float32))
+    centers = {
+        marker["id"]: np.asarray(marker["center"], dtype=np.float32)
+        for marker in (detections or [])
+        if marker["id"] in (2, 5, 8, 11)
+    }
+    if len(centers) != 4:
+        return border
+    extension = np.asarray(extension, dtype=np.float32).reshape(-1, 2)
+    if len(extension) != 2:
+        return border
+    # Extension endpoints are ordered by robot Y: ID 5/11, then ID 8/2.
+    ends = []
+    for (near_id, far_id), target in zip(((5, 11), (8, 2)), extension):
+        near, far = centers[near_id], centers[far_id]
+        direction = far - near
+        length_sq = float(np.dot(direction, direction))
+        if length_sq < 1e-6:
+            return border
+        t = max(1.0, float(np.dot(target - near, direction) / length_sq))
+        ends.append(near + t * direction)
+    # One polygon: the two marker-to-marker sides continue straight to the
+    # reach area, with a single closing edge between their far endpoints.
+    polygon = np.array([centers[5], centers[8], ends[1], ends[0]], dtype=np.float32)
+    return cv2.convexHull(polygon)
 
 
 def build(calibration_path: Path, path: Path = REACH_MAP,

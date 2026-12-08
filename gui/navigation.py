@@ -1,16 +1,19 @@
-"""The category list on the right."""
+"""Grouped, compact category navigation."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QListWidget
+from PySide6.QtCore import Qt, QSize, Signal
+from PySide6.QtWidgets import QListWidget, QListWidgetItem
+from PySide6.QtGui import QColor, QFont
 
 CATEGORIES = ("Camera", "Main", "Seek/Pick", "Calibrate", "Cal. Drop", "Detection",
-              "Workspace", "Connection")
+             "Workspace", "Connection")
+GROUPS = (("WORKSTATION", CATEGORIES[:3]), ("CALIBRATION", CATEGORIES[3:5]),
+          ("CONFIGURATION", CATEGORIES[5:]))
 
 
 class Navigation(QListWidget):
-    """Choosing a category only changes which settings are shown."""
+    """List category rows beneath separate, non-selectable section headings."""
 
     category_changed = Signal(int)
 
@@ -18,9 +21,39 @@ class Navigation(QListWidget):
         super().__init__()
         self.setObjectName("navigation")
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.addItems(CATEGORIES)
-        self.setCurrentRow(0)
-        self.currentRowChanged.connect(self.category_changed)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrap(False)
+        self._rows: dict[str, QListWidgetItem] = {}
+        for heading, categories in GROUPS:
+            title = QListWidgetItem(heading)
+            title.setFlags(Qt.ItemFlag.NoItemFlags)
+            title.setData(Qt.ItemDataRole.UserRole, None)
+            title.setSizeHint(QSize(160, 36))
+            title.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            title.setForeground(QColor("#858C96"))
+            title.setFont(QFont("", 9, QFont.Weight.DemiBold))
+            self.addItem(title)
+            for index, category in enumerate(categories):
+                item = QListWidgetItem(category)
+                item.setData(Qt.ItemDataRole.UserRole, CATEGORIES.index(category))
+                item.setForeground(QColor("#E8EAED"))
+                if index == len(categories) - 1:
+                    item.setSizeHint(QSize(160, 44))
+                self.addItem(item)
+                self._rows[category] = item
+        self.itemClicked.connect(self._clicked)
+        self.select("Camera")
+
+    def _clicked(self, item: QListWidgetItem) -> None:
+        index = item.data(Qt.ItemDataRole.UserRole)
+        if index is not None:
+            self.category_changed.emit(index)
+
+    @property
+    def current_category(self) -> str:
+        item = self.currentItem()
+        return item.text() if item and item.data(Qt.ItemDataRole.UserRole) is not None else "Camera"
 
     def select(self, name: str) -> None:
-        self.setCurrentRow(CATEGORIES.index(name))
+        self.setCurrentItem(self._rows[name])
+        self.category_changed.emit(CATEGORIES.index(name))

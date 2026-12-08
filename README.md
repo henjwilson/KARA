@@ -28,3 +28,11 @@ Use only offline or mocked tests for robot code; never run a movement program as
 ### Dependencies
 
 `requirements-kara-gui.txt` lists the GUI and runtime packages: PySide6 Essentials, headless OpenCV, NumPy, pyserial, pyusb, and the PAROL6 Python API (including its IK dependency). On macOS, install the `libusb` system library for USB exposure/focus controls (`brew install libusb`). Install `requirements-dev.txt` for pytest, pytest-qt, pytest-timeout, Ruff, and pre-commit. A physical camera and robot are optional for the desktop UI; use the simulator/mock-camera test fixtures for software checks.
+
+## Workstation interface
+
+The PySide6 workstation presents the processed camera in the center, with live settings beneath it, a collapsible console on the left, grouped category navigation on the right, and an always-available robot stop in the footer. The console starts collapsed to give the camera more room. Camera, motion, seek/pick, calibration, detection, workspace, and connection settings are organized by workflow; technical settings can be opened from their disclosure rows. Camera configuration, keyboard reference, and advanced detection/workspace details are collapsed until requested. The interface uses native Qt controls and a shared charcoal palette; settings scroll independently from the camera.
+
+Navigation uses separate Workstation, Calibration, and Configuration headings. The compact console starts collapsed; both side panels can be toggled independently. Scrollbars and splitters use subtle native controls, and camera exposure/focus controls share a balanced responsive row. Advanced settings are disclosed in place without changing the control algorithms or safety interlocks.
+
+Each sidebar has its own collapse control and retains a narrow reopen rail when collapsed. Settings use consistent group/row spacing and scroll independently of the live camera; advanced options stay in expandable sections.

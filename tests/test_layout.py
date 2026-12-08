@@ -26,7 +26,7 @@ def area(widget: QWidget, window: QWidget) -> QRect:
 def choose(window, qtbot, category: str) -> None:
     """Click a category in the menu."""
     menu = window.navigation
-    rect = menu.visualItemRect(menu.item(CATEGORIES.index(category)))
+    rect = menu.visualItemRect(menu._rows[category])
     qtbot.mouseClick(menu.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
 
 
@@ -41,6 +41,16 @@ def test_layout_panels_and_categories(window, station, cameras, qtbot):
     # Camera is chosen at launch; its settings sit under the camera view,
     # between the console and the menu.
     assert window.current_category == "Camera"
+    assert window.stack.currentWidget().horizontalScrollBarPolicy() == (
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    assert not window.console.isVisible()
+    assert window.body.sizes()[0] == 0
+    assert window.console_float.isVisible()
+    assert window.navigation.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert {window.navigation.item(i).text() for i in range(window.navigation.count())} >= {
+        "WORKSTATION", "CALIBRATION", "CONFIGURATION"}
+    qtbot.mouseClick(window.console_float, Qt.MouseButton.LeftButton)
+    assert window.console.text.isVisible()
     camera, settings = area(window.camera, window), area(window.stack, window)
     console, menu = area(window.console, window), area(window.navigation, window)
     assert settings.top() > camera.bottom()
@@ -50,13 +60,23 @@ def test_layout_panels_and_categories(window, station, cameras, qtbot):
     # The side panels collapse independently, and the settings stay, taking the room.
     qtbot.mouseClick(window.console_toggle, Qt.MouseButton.LeftButton)
     assert not window.console.isVisible() and window.navigation.isVisible()
+    assert window.body.sizes()[0] == 0 and window.console_float.isVisible()
     qtbot.mouseClick(window.menu_toggle, Qt.MouseButton.LeftButton)
-    assert not window.navigation.isVisible() and not window.console.isVisible()
-    wait_for(lambda: window.stack.width() > settings.width() + 300, 2, qtbot, "the relayout")
+    assert not window.navigation.isVisible() and not window.nav_pane.isVisible()
+    assert window.body.sizes()[2] == 0 and window.menu_float.isVisible()
+    assert window.console_float.parentWidget() is window.workspace
+    assert window.menu_float.parentWidget() is window.workspace
+    window.resize(1280, 800)
+    qtbot.wait(100)
+    assert window.console_float.pos().x() == 12
+    assert window.menu_float.pos().x() == (
+        window.workspace.width() - window.menu_float.width() - 12)
+    assert window.body.sizes()[0] == window.body.sizes()[2] == 0
+    assert window.workspace.isVisible()
     assert window.stack.isVisible()
-    qtbot.mouseClick(window.console_toggle, Qt.MouseButton.LeftButton)
-    assert window.console.isVisible() and not window.navigation.isVisible()
-    qtbot.mouseClick(window.menu_toggle, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(window.console_float, Qt.MouseButton.LeftButton)
+    assert window.console.text.isVisible() and not window.nav_pane.isVisible()
+    qtbot.mouseClick(window.menu_float, Qt.MouseButton.LeftButton)
     assert window.navigation.isVisible()
 
     # The splitter under the camera gives the settings more height.
@@ -91,6 +111,7 @@ def test_saved_calibration_finds_the_blocks(vision_ready):
 
 
 def test_expanded_view_keeps_stop_reachable(window, qtbot):
+    console_was_visible = window.console.isVisible()
     qtbot.mouseDClick(window.camera, Qt.MouseButton.LeftButton)
     assert window.expanded
     assert not (window.stack.isVisible() or window.console.isVisible()
@@ -98,7 +119,8 @@ def test_expanded_view_keeps_stop_reachable(window, qtbot):
     assert window.stop.isVisible() and window.stop.isEnabled()
     qtbot.keyClick(window.camera, Qt.Key.Key_Escape)
     assert not window.expanded and window.isVisible()
-    assert window.stack.isVisible() and window.console.isVisible() and window.navigation.isVisible()
+    assert window.stack.isVisible() and window.nav_pane.isVisible()
+    assert window.console.isVisible() == console_was_visible
 
 
 def test_keys_reach_the_station_unless_typing(window, station, qtbot, logs):
@@ -156,6 +178,10 @@ def test_keys_reach_the_station_unless_typing(window, station, qtbot, logs):
 
 def test_console_follows_pauses_copies_and_clears(window, qtbot):
     console = window.console
+    if not console.text.isVisible():
+        qtbot.mouseClick(window.console_float if not console.isVisible()
+                         else window.console_toggle, Qt.MouseButton.LeftButton)
+    assert console.text.isVisible()
     threading.Thread(target=lambda: log.warning("from another thread")).start()
     wait_for(lambda: "from another thread" in console.text.toPlainText(), 2, qtbot,
              "the line from a thread")

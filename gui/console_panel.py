@@ -10,7 +10,6 @@ from PySide6.QtGui import QColor, QGuiApplication, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
-    QLabel,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -31,33 +30,45 @@ class ConsolePanel(QWidget):
         self._seq = 0
         self._formats: dict[int, QTextCharFormat] = {}
 
-        title = QLabel("Console")
-        title.setObjectName("sectionTitle")
-        self.follow = QCheckBox("Auto-scroll")
+        self.toggle = QPushButton()
+        self.toggle.setObjectName("sidebarToggle")
+        self.toggle.setToolTip("Collapse or expand console")
+        self.toggle.setFixedWidth(34)
+        self.follow = QCheckBox("Scroll")
+        self.follow.setMinimumWidth(68)
         self.follow.setChecked(True)
         self.follow.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.follow.setToolTip("Untick to pause scrolling while you read")
+        self.follow.setToolTip("Scroll to new log messages automatically; untick to pause while "
+                               "reading")
         clear = QPushButton("Clear")
+        clear.setObjectName("consoleAction")
         clear.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         clear.clicked.connect(self.clear)
         copy = QPushButton("Copy")
+        copy.setObjectName("consoleAction")
         copy.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         copy.setToolTip("Copy the selection, or everything if nothing is selected")
         copy.clicked.connect(self.copy)
 
         bar = QHBoxLayout()
         bar.setContentsMargins(8, 4, 4, 4)
-        bar.addWidget(title)
-        bar.addStretch()
-        bar.addWidget(self.follow)
-        bar.addWidget(clear)
-        bar.addWidget(copy)
+        bar.setSpacing(4)
 
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setMaximumBlockCount(MAX_LINES)
         self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.text.setObjectName("console")
+        self.controls = QWidget()
+        controls_layout = QHBoxLayout(self.controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(4)
+        controls_layout.addWidget(self.follow)
+        controls_layout.addWidget(clear)
+        controls_layout.addWidget(copy)
+        bar.addWidget(self.controls)
+        bar.addStretch(1)
+        bar.addWidget(self.toggle)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -118,3 +129,7 @@ class ConsolePanel(QWidget):
     def copy(self) -> None:
         selected = self.text.textCursor().selectedText().replace("\u2029", "\n")
         QGuiApplication.clipboard().setText(selected or self.text.toPlainText())
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self.controls.setVisible(not collapsed)
+        self.text.setVisible(not collapsed)
