@@ -29,8 +29,8 @@ DRY_RUN_PAUSE_S = 1.0
 class Visits:
     """Spots seek has picked from, and blocks it couldn't grip.
 
-    A visited spot is forgotten once it has been empty for a while, so a new
-    block put there gets picked up.
+    A visited spot is forgotten once it has been empty for a while, or as soon
+    as a pickup succeeds, so a replacement block can be picked immediately.
     """
 
     def __init__(self, settings: SeekSettings) -> None:
@@ -64,6 +64,11 @@ class Visits:
     def visit(self, x: float, y: float) -> None:
         with self._lock:
             self._visited[(x, y)] = 0
+
+    def picked(self, x: float, y: float) -> None:
+        """Forget this spot after a successful pickup so replacements can be found."""
+        with self._lock:
+            self._visited.pop((x, y), None)
 
     def give_up(self, x: float, y: float) -> None:
         with self._lock:
@@ -179,6 +184,7 @@ class Seek:
                                                       wait=False))
             worker.gripper(close=False)
             self.picked += 1
+            self.visits.picked(x, y)
             log.info("Dropped. Looking for another block...")
         except ROBOT_ERRORS as exc:
             worker.check_abort()

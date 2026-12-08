@@ -46,16 +46,40 @@ class MainPage(Page):
         row.addStretch()
         add_wide(grid, row, 0)
 
-        grid = self.section("Jog  (hold a key or a button)")
+        grid = self.section("Translation jog  (hold a key or a button)")
         pad = QGridLayout()
         pad.setSpacing(4)
-        keys = (("X-", "a"), ("X+", "d"), ("Y-", "s"), ("Y+", "w"), ("Z-", "q"), ("Z+", "e"),
-                ("RX-", "l"), ("RX+", "j"), ("RY-", "k"), ("RY+", "i"), ("RZ-", "u"),
-                ("RZ+", "o"))
+        keys = (("X-", "a"), ("X+", "d"), ("Y-", "s"), ("Y+", "w"), ("Z-", "q"), ("Z+", "e"))
         for index, (text, key) in enumerate(keys):
             pad.addWidget(HoldButton(station, f"{text}  {key.upper()}", key),
                           index % 2, index // 2)
         add_wide(grid, pad, 0, keep_size=True)
+
+        grid = self.section("Rotation jog  (tool frame; hold a key or a button)")
+        for axis, negative, negative_key, positive, positive_key in (
+            ("Rx", "RX-", "l", "RX+", "j"),
+            ("Ry", "RY-", "k", "RY+", "i"),
+            ("Rz", "RZ-", "u", "RZ+", "o"),
+        ):
+            add_row(
+                grid,
+                axis,
+                HoldButton(station, f"{negative}  {negative_key.upper()}", negative_key),
+                HoldButton(station, f"{positive}  {positive_key.upper()}", positive_key),
+            )
+
+        grid = self.section("Joint jog  (hold a button)")
+        for joint in range(1, 7):
+            add_row(
+                grid,
+                f"J{joint}",
+                HoldButton(station, "−", f"joint_{joint}_minus",
+                           "Hold to jog this joint in the negative direction"),
+                HoldButton(station, "+", f"joint_{joint}_plus",
+                           "Hold to jog this joint in the positive direction"),
+            )
+
+        grid = self.section("Jog settings")
         self.speed = self.bind(SettingFloat(station, "jog.speed", 0.05))
         self.accel = self.bind(SettingFloat(station, "jog.accel", 0.05))
         add_row(grid, "Speed  [ ]", self.speed, tip="Share of the arm's jog speed")

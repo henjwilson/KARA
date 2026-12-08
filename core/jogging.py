@@ -64,6 +64,18 @@ JOG_KEYS = {
     "k": ("RY", -1, "TRF"),
     "o": ("RZ", 1, "TRF"),
     "u": ("RZ", -1, "TRF"),
+    "joint_1_minus": ("J1", -1, "JOINT"),
+    "joint_1_plus": ("J1", 1, "JOINT"),
+    "joint_2_minus": ("J2", -1, "JOINT"),
+    "joint_2_plus": ("J2", 1, "JOINT"),
+    "joint_3_minus": ("J3", -1, "JOINT"),
+    "joint_3_plus": ("J3", 1, "JOINT"),
+    "joint_4_minus": ("J4", -1, "JOINT"),
+    "joint_4_plus": ("J4", 1, "JOINT"),
+    "joint_5_minus": ("J5", -1, "JOINT"),
+    "joint_5_plus": ("J5", 1, "JOINT"),
+    "joint_6_minus": ("J6", -1, "JOINT"),
+    "joint_6_plus": ("J6", 1, "JOINT"),
 }
 
 _target_se3 = np.zeros((4, 4), dtype=np.float64)
@@ -195,12 +207,16 @@ class Jogger:
             else:
                 self.servo_target = list(pose)
                 self.servo_seed = np.radians(angles)
-        else:
+        elif not axis.startswith("J"):
             clear_cartesian_stream(self.rbt)
 
     def _jog_step(self, axis: str, direction: int, frame: str) -> None:
-        index = self.rbt.jog_l(frame, axis, self.config.speed * direction,
-                               duration=JOG_DURATION, accel=self.config.accel)
+        if axis.startswith("J"):
+            index = self.rbt.jog_j(int(axis[1:]) - 1, self.config.speed * direction,
+                                   duration=JOG_DURATION, accel=self.config.accel)
+        else:
+            index = self.rbt.jog_l(frame, axis, self.config.speed * direction,
+                                   duration=JOG_DURATION, accel=self.config.accel)
         if index < 0:
             self.rbt.stop()
             self.moving = False

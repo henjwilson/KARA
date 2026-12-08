@@ -260,6 +260,8 @@ class DropCalibration:
         self._updated = updated or (lambda: None)
         self._commands: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._points: list[tuple[float, float, Plan, float, float, bool]] = []
+        self._custom_point: tuple[float, float] | None = None
+        self._custom_level: int | None = None
         self._settings = DropCalSettings()
         self._calibration: dict | None = None
         self._finish_after_point = False
@@ -300,6 +302,15 @@ class DropCalibration:
 
     def plan(self, calibration: dict | None, settings: DropCalSettings) -> bool:
         """Plan the next points on the worker; needs no robot. False if it can't start."""
+        return self._plan(calibration, settings, None)
+
+    def plan_custom(self, calibration: dict | None, settings: DropCalSettings,
+                    x: float, y: float, level: int = 0) -> bool:
+        """Plan the usual three angle drops at a detected custom table location."""
+        return self._plan(calibration, settings, (x, y), level)
+
+    def _plan(self, calibration: dict | None, settings: DropCalSettings,
+              custom_point: tuple[float, float] | None, custom_level: int | None = None) -> bool:
         if self.active:
             log.warning("Drop calibration is already %s.", self.phase.value)
             return False
@@ -310,6 +321,8 @@ class DropCalibration:
         self._calibration = calibration
         self._settings = settings
         self._profile = self.profiles.active
+        self._custom_point = custom_point
+        self._custom_level = custom_level
         previous = self.status
         self._update(phase=Phase.PLANNING, message="Planning orientations...", plan=(),
                      point=0, total=0, warning="", results=(), summary="", height_mm=None)
@@ -322,9 +335,28 @@ class DropCalibration:
         settings = self._settings
         log.info("Planning drop calibration orientations...")
         try:
-            points = test_points(self._calibration, self.paths.reach_map, self._profile.csv,
-                                 settings.points, settings.safe_height_mm, settings.level,
-                                 should_stop=lambda: self.worker.aborting)
+            if self._custom_point is None:
+                points = test_points(self._calibration, self.paths.reach_map, self._profile.csv,
+                                     settings.points, settings.safe_height_mm, settings.level,
+                                     should_stop=lambda: self.worker.aborting)
+            else:
+                x, y = self._custom_point
+                inside, _ = test_spots(self._calibration, self.paths.reach_map)
+                if not inside or min(math.dist((x, y), spot) for spot in inside) > 15.0:
+                    self._update(phase=Phase.FAILED,
+                                 message="The detected yellow block is outside the green area.")
+                    return
+                table = table_z(np.asarray(self._calibration["table_z_plane"], dtype=float),
+                                x, y) + self._custom_level * CUBE_SIDE_MM
+                plans = spot_plans(x, y, table, settings.safe_height_mm)
+                if len(plans) != 3:
+                    self._update(phase=Phase.FAILED,
+                                 message="Could not plan all three headings at this point.")
+                    return
+                _, width = heading_window(x, y, table, settings.safe_height_mm)
+                middle = preferred_heading(x, y, table, settings.safe_height_mm)
+                low, high = middle - width / 2, middle + width / 2
+                points = [(x, y, plan, low, high, False) for plan, _, _ in plans]
         except FileNotFoundError:
             self._update(phase=Phase.FAILED, message="No reach map: build it under Workspace "
                          "first.")
@@ -352,8 +384,10 @@ class DropCalibration:
                  "\n".join(lines))
         self._points = points
         self._update(phase=Phase.READY, total=len(points), plan=tuple(lines),
-                     message="Put the yellow block in the gripper, then Run (Enter). "
-                             "It stays at each drop as the arm moves on.")
+                     message=("Custom point from the yellow block; put the calibration block "
+                              "in the gripper, then Run (Enter)." if self._custom_point is not None
+                              else "Put the yellow block in the gripper, then Run (Enter). "
+                                   "It stays at each drop as the arm moves on."))
 
     # -- Running ------------------------------------------------------------------------------
 
@@ -388,9 +422,10 @@ class DropCalibration:
             worker.gripper(close=True)
             worker.home()
             total = len(self._points)
+            level = settings.level if self._custom_level is None else self._custom_level
             for number, (x, y, plan, *_) in enumerate(self._points, start=1):
                 try:
-                    result = self._run_point(number, total, x, y, plan, settings.level,
+                    result = self._run_point(number, total, x, y, plan, level,
                                              settings.safe_height_mm - settings.stop_height_mm)
                 except ROBOT_ERRORS as exc:
                     log.error("Failed at point %d (%s). Stopping; run it again once it's "

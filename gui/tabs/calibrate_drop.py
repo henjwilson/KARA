@@ -85,6 +85,10 @@ class CalibrateDropPage(Page):
         row = QHBoxLayout()
         self.plan = button("Plan points  (M M)", station.plan_drop_calibration,
                            "Works out the next points; nothing moves")
+        self.custom_plan = button(
+            "Plan yellow block  (3 angles)", station.plan_custom_drop_calibration,
+            "Uses the one stable yellow block in view as the custom point, then plans the "
+            "usual three headings. Have the calibration block in the gripper before Run.")
         self.run = button("Run  (Enter)", station.run_drop_calibration,
                           "Closes on the block, then drops, homes, measures, and moves on")
         self.finish_point = button("Finish after this point", station.finish_drop_calibration,
@@ -92,7 +96,8 @@ class CalibrateDropPage(Page):
         self.cancel = button("Cancel  (Esc)", station.cancel_drop_calibration,
                              "Stops at once and leaves the arm where it is")
         self.reset = button("Reset", station.reset_drop_calibration)
-        for widget in (self.plan, self.run, self.finish_point, self.cancel, self.reset):
+        for widget in (self.plan, self.custom_plan, self.run, self.finish_point, self.cancel,
+                       self.reset):
             row.addWidget(widget)
         row.addStretch()
         add_wide(grid, row)
@@ -197,6 +202,7 @@ class CalibrateDropPage(Page):
         for widget in self.parameters:
             widget.setEnabled(not active)
         self.plan.setEnabled(not active and not state.busy and not state.seeking)
+        self.custom_plan.setEnabled(not active and not state.busy and not state.seeking)
         self.run.setEnabled(drop.phase == Phase.READY and not state.busy)
         self.finish_point.setEnabled(running)
         self.cancel.setEnabled(active)

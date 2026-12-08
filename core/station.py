@@ -520,6 +520,21 @@ class Station:
             return
         self.drop_cal.plan(self.vision.calibration, self.store.snapshot("drop"))
 
+    def plan_custom_drop_calibration(self) -> None:
+        """Plan three drop headings at the one stable yellow block in view."""
+        if self.worker.seeking or self.worker.busy:
+            log.warning("Stop the arm before drop calibrating.")
+            return
+        blocks = [block for block in self.vision.status.blocks
+                  if block.color == "yellow" and block.steady]
+        if len(blocks) != 1:
+            log.warning("Custom point needs exactly one stable yellow block in the camera view; "
+                        "found %d.", len(blocks))
+            return
+        block = blocks[0]
+        self.drop_cal.plan_custom(self.vision.calibration, self.store.snapshot("drop"),
+                                  block.x, block.y, block.level)
+
     def run_drop_calibration(self) -> None:
         self.drop_cal.run()
 
