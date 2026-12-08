@@ -42,7 +42,12 @@ from workspace import Workspace
 log = logging.getLogger(__name__)
 
 BORDER_BGR = (255, 160, 0)
-REACH_BGR = (60, 255, 60)
+# Muted mint, #6ABB94.
+REACH_BGR = (148, 187, 106)
+# Outline points are drawn in 1/16 px, antialiased.
+OUTLINE_SHIFT = 4
+# The stroke is about one screen pixel at the preview's usual size.
+OUTLINE_FRAME_PX_PER_STROKE = 900
 DONE_BGR = (128, 128, 128)
 NO_TOP_BGR = (0, 140, 255)
 HUD_BGR = (0, 255, 255)
@@ -82,6 +87,28 @@ class VisionStatus:
     towers: tuple[tuple[float, float, int], ...] = ()
     camera_shift_px: float | None = None
     processing_ms: float = 0.0
+
+
+def smooth_outline(contour: np.ndarray, sigma: float = 2.0,
+                   tolerance_px: float = 0.5) -> np.ndarray:
+    """A traced mask boundary with its pixel stairs smoothed for drawing.
+
+    Each point moves at most ``tolerance_px``, within the pixel grid's own
+    uncertainty, so the drawn line keeps the mask's exact shape.
+    """
+    points = contour.reshape(-1, 2).astype(np.float64)
+    radius = int(3 * sigma)
+    if len(points) <= 2 * radius:
+        return points
+    offsets = np.arange(-radius, radius + 1)
+    weights = np.exp(-0.5 * (offsets / sigma) ** 2)
+    weights /= weights.sum()
+    padded = np.vstack((points[-radius:], points, points[:radius]))
+    smoothed = np.column_stack([np.convolve(padded[:, axis], weights, mode="valid")
+                                for axis in (0, 1)])
+    shift = smoothed - points
+    length = np.linalg.norm(shift, axis=1, keepdims=True)
+    return points + shift * np.minimum(1.0, tolerance_px / np.maximum(length, 1e-9))
 
 
 def top_pixel(block: dict) -> tuple[float, float]:
@@ -197,8 +224,10 @@ class Vision:
         )), self.border_extension)
         self.reach_mask = load_reach_mask(homography, frame_size, self.paths.reach_map)
         if self.reach_mask is not None:
-            self.reach_outline, _ = cv2.findContours(self.reach_mask, cv2.RETR_LIST,
-                                                     cv2.CHAIN_APPROX_SIMPLE)
+            contours, _ = cv2.findContours(self.reach_mask, cv2.RETR_LIST,
+                                           cv2.CHAIN_APPROX_NONE)
+            self.reach_outline = [np.rint(smooth_outline(c) * (1 << OUTLINE_SHIFT))
+                                  .astype(np.int32) for c in contours]
         changes.update(calibration_ok=True, reach_ok=self.reach_mask is not None,
                        calibration_message=f"Loaded {self.paths.calibration.name}.")
         profile = self.profiles.active
@@ -255,7 +284,9 @@ class Vision:
         if self.show_saved_drop_points and self.calibration is not None:
             self._draw_saved_drop_points(view)
         if s.show_reach and self.reach_mask is not None:
-            cv2.polylines(view, self.reach_outline, True, REACH_BGR, 2)
+            stroke = max(1, round(view.shape[1] / OUTLINE_FRAME_PX_PER_STROKE))
+            cv2.polylines(view, self.reach_outline, True, REACH_BGR, stroke, cv2.LINE_AA,
+                          OUTLINE_SHIFT)
         if s.show_markers:
             marker_overlay(view, detections)
         detected = [] if busy else detect_colored_blocks(

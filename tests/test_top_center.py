@@ -7,6 +7,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 import shutil
 
 import cv2
@@ -30,7 +31,8 @@ V2 = REPO / "programs" / "drop_profiles" / "V2"
 
 
 def digest(folder) -> dict[str, str]:
-    return {p.name: hashlib.sha1(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
+    return {str(p.relative_to(folder)): hashlib.sha1(p.read_bytes()).hexdigest()
+            for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
 def test_saved_world_points_reproject_onto_the_measured_top_faces():
@@ -71,9 +73,14 @@ def test_v2_history_is_reconstructed_and_new_measurements_join_it(
     profile = data_paths.drop_profiles / "V2"
 
     station.select_drop_profile("V2")
-    wait_for(lambda: "0 measured, 155 reconstructed from their camera, 0 estimated"
+    wait_for(lambda: "155 reconstructed from their camera, 0 estimated"
              in station.state().vision.correction_message, 15, qtbot, "V2's correction")
     assert station.state().vision.correction_ok
+    # V2 keeps gaining measured drops; the historical ones are all reconstructed.
+    message = station.state().vision.correction_message
+    pairs, measured = (int(n) for n in re.search(
+        r"from (\d+) pairs \(top-face pixels: (\d+) measured", message).groups())
+    assert pairs == measured + 155
 
     # A drop measured now is located by its top face: its logged world point
     # projects straight back onto the top-face pixel it was measured at.
@@ -96,7 +103,8 @@ def test_v2_history_is_reconstructed_and_new_measurements_join_it(
     assert all(len(row) == len(CSV_HEADER) for row in rows)
     assert append_rows(profile / "drops.csv", rows)
     station.reload()
-    wait_for(lambda: "from 156 pairs (top-face pixels: 1 measured, 155 reconstructed"
+    wait_for(lambda: f"from {pairs + 1} pairs (top-face pixels: {measured + 1} measured, "
+             "155 reconstructed"
              in station.state().vision.correction_message, 15, qtbot, "the new pair")
 
     # Without the cameras of their sets, the same pairs can only be estimated,
@@ -106,6 +114,6 @@ def test_v2_history_is_reconstructed_and_new_measurements_join_it(
         del drop_set["calibration_snapshot"]
     (profile / "drop_sets.json").write_text(json.dumps(sets))
     station.reload()
-    wait_for(lambda: "1 measured, 0 reconstructed from their camera, 155 estimated"
+    wait_for(lambda: f"{measured + 1} measured, 0 reconstructed from their camera, 155 estimated"
              in station.state().vision.correction_message, 15, qtbot, "the estimates")
     assert digest(V2) == before
