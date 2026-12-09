@@ -29,14 +29,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.drop_calibration import RUNNING_PHASES, Phase
+from core.drop_calibration import Phase
 from core.log import LogBuffer
 from core.state import StationState
 from core.station import Station
 from gui.camera_panel import CameraView
 from gui.console_panel import ConsolePanel
 from gui.navigation import CATEGORIES, Navigation
-from gui.tabs import Page, confirm, dot, set_text
+from gui.tabs import Page, confirm, dot, set_note, set_text
 from gui.tabs.calibrate import CalibratePage
 from gui.tabs.calibrate_drop import CalibrateDropPage
 from gui.tabs.camera import CameraPage
@@ -44,6 +44,7 @@ from gui.tabs.connection import ConnectionPage
 from gui.tabs.detection import DetectionPage
 from gui.tabs.main_controls import MainPage
 from gui.tabs.seek_pickup import SeekPage
+from gui.tabs.voice import VoicePage
 from gui.tabs.workspace import WorkspacePage
 
 REFRESH_MS = 100
@@ -57,6 +58,13 @@ KEY_NAMES = {
 KEY_NAMES = {key.value: name for key, name in KEY_NAMES.items()}
 COMMAND_MODIFIERS = (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
                      | Qt.KeyboardModifier.AltModifier)
+
+
+def voice_indicator(state: StationState) -> str:
+    """The footer's word on voice, shown only while it listens."""
+    if not state.voice.listening:
+        return ""
+    return f"{dot(True)} Voice" if state.voice.state == "Listening" else f"{dot(None)} Voice"
 
 
 def sidebar_chevron(direction: int) -> QIcon:
@@ -140,8 +148,8 @@ class MainWindow(QMainWindow):
         camera_layout.addWidget(self.camera)
         self.pages: list[Page] = [
             CameraPage(station, self.toggle_expanded), MainPage(station), SeekPage(station),
-            CalibratePage(station), CalibrateDropPage(station), DetectionPage(station),
-            WorkspacePage(station), ConnectionPage(station)]
+            VoicePage(station), CalibratePage(station), CalibrateDropPage(station),
+            DetectionPage(station), WorkspacePage(station), ConnectionPage(station)]
         self.stack = QStackedWidget()
         for page in self.pages:
             scroll = QScrollArea()
@@ -230,6 +238,9 @@ class MainWindow(QMainWindow):
         self.mode.setObjectName("mode")
         self.job = QLabel()
         self.job.setObjectName("muted")
+        self.voice = QLabel()
+        self.voice.setObjectName("muted")
+        self.voice.setToolTip("Voice commands: see the Voice page")
         self.motion = QPushButton()
         self.motion.setObjectName("motion")
         self.motion.setCheckable(True)
@@ -239,7 +250,7 @@ class MainWindow(QMainWindow):
         self.end = QPushButton("End workflow")
         self.end.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.end.setToolTip("Ends the running workflow gracefully: the step under way finishes")
-        self.end.clicked.connect(self.end_workflow)
+        self.end.clicked.connect(station.end_workflow)
         self.stop = QPushButton("STOP ROBOT  (Space)")
         self.stop.setObjectName("stop")
         self.stop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -255,6 +266,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.connection)
         row.addWidget(self.mode, 1)
         row.addWidget(self.job)
+        row.addWidget(self.voice)
         row.addWidget(self.motion)
         row.addWidget(self.end)
         row.addWidget(stop_note)
@@ -363,19 +375,6 @@ class MainWindow(QMainWindow):
 
     # -- Footer and refresh ---------------------------------------------------------------------
 
-    def end_workflow(self) -> None:
-        station, state = self.station, self.station.state()
-        if state.seeking:
-            station.end_seek()
-        elif state.drop.phase in RUNNING_PHASES:
-            station.finish_drop_calibration()
-        elif state.drop.phase == Phase.READY:
-            station.reset_drop_calibration()
-        elif state.table_calibrating:
-            station.cancel_table_calibration()
-        elif state.job == "Building reach map":
-            station.cancel_job()
-
     def refresh(self) -> None:
         state = self.station.state()
         robot = state.robot
@@ -395,27 +394,15 @@ class MainWindow(QMainWindow):
         self.motion.setChecked(state.motion_enabled)
         self.motion.setText("Motion allowed" if state.motion_enabled else "Motion locked")
         self.motion.setEnabled(state.connected)
-        self.end.setEnabled(self._workflow(state) != "")
-        self.end.setText(self._workflow(state) or "End workflow")
+        workflow = self.station.workflow()
+        self.end.setEnabled(workflow != "")
+        self.end.setText(workflow or "End workflow")
+        set_note(self.voice, voice_indicator(state))
         self.pages[self.stack.currentIndex()].refresh(state)
         phase = state.drop.phase
         if phase == Phase.PLANNING and self._last_phase != Phase.PLANNING:
             self.navigation.select("Cal. Drop")
         self._last_phase = phase
-
-    @staticmethod
-    def _workflow(state: StationState) -> str:
-        if state.seeking:
-            return "End seek"
-        if state.drop.phase in RUNNING_PHASES:
-            return "Finish after this point"
-        if state.drop.phase == Phase.READY:
-            return "Discard drop plan"
-        if state.table_calibrating:
-            return "Cancel calibration"
-        if state.job == "Building reach map":
-            return "Cancel reach map"
-        return ""
 
     # -- Keys ---------------------------------------------------------------------------------
 

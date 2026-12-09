@@ -6,10 +6,10 @@ from PySide6.QtCore import Qt, QSize, Signal
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
 from PySide6.QtGui import QColor, QFont
 
-CATEGORIES = ("Camera", "Main", "Seek/Pick", "Calibrate", "Cal. Drop", "Detection",
-             "Workspace", "Connection")
-GROUPS = (("WORKSTATION", CATEGORIES[:3]), ("CALIBRATION", CATEGORIES[3:5]),
-          ("CONFIGURATION", CATEGORIES[5:]))
+CATEGORIES = ("Camera", "Main", "Seek/Pick", "Voice", "Calibrate", "Cal. Drop", "Detection",
+              "Workspace", "Connection")
+GROUPS = (("WORKSTATION", CATEGORIES[:4]), ("CALIBRATION", CATEGORIES[4:6]),
+          ("CONFIGURATION", CATEGORIES[6:]))
 
 
 class Navigation(QListWidget):

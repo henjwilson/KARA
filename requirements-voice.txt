@@ -1,0 +1,4 @@
+# Optional: KARA's voice commands (Voice page). Offline speech recognition and
+# the microphone; the speech model itself is downloaded from the Voice page.
+vosk>=0.3.44,<0.4
+sounddevice>=0.4.6,<1

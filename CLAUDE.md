@@ -15,7 +15,9 @@ one window. Start it with `python launch_kara_gui.py`.
   (`vision.py`), seek (`seek.py`), table and drop calibration
   (`calibration.py`, `drop_calibration.py`), settings with validation and
   limits (`settings.py`) and the log buffer (`log.py`). `state.py` is the
-  immutable snapshot the GUI reads.
+  immutable snapshot the GUI reads. Voice (`voice.py`: phrases, the
+  confirm-before-motion assistant; `speech.py`: Vosk, the microphone and
+  spoken replies) only calls station methods, never the robot directly.
 - `gui/` — the window (`layout.py`), camera view, console, navigation and one
   page per category in `gui/tabs/`. Pages read `station.state()` on a timer
   and call station methods; they hold no robot state.
@@ -43,6 +45,10 @@ one window. Start it with `python launch_kara_gui.py`.
 - parol6's IK (`solve_ik`) isn't thread-safe: run every IK call on the robot
   worker thread.
 - The software STOP is not an emergency stop; never label it as one.
+- Voice never allows motion. A voice command that moves the arm needs
+  motion already allowed and a matching spoken "confirm ...", re-checked
+  against the station's state when it arrives. An unclear hearing may only
+  stop or end something. Tests never open a microphone or speak aloud.
 - Values that affect motion are validated against `LIMITS` in
   `core/settings.py` before they are used.
 

@@ -120,6 +120,15 @@ class ConnectionSettings:
 
 
 @dataclass
+class VoiceSettings:
+    # Empty is the system's default input.
+    microphone: str = ""
+    spoken_replies: bool = True
+    # Time to say "confirm ..." for a move, from when KARA finishes asking.
+    confirm_s: float = 8.0
+
+
+@dataclass
 class Settings:
     camera: CameraSettings = field(default_factory=CameraSettings)
     vision: VisionSettings = field(default_factory=VisionSettings)
@@ -127,6 +136,7 @@ class Settings:
     drop: DropCalSettings = field(default_factory=DropCalSettings)
     jog: JogSettings = field(default_factory=JogSettings)
     connection: ConnectionSettings = field(default_factory=ConnectionSettings)
+    voice: VoiceSettings = field(default_factory=VoiceSettings)
 
 
 # Safety limits, kept apart from the preferences they bound.
@@ -158,6 +168,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "jog.speed": (0.05, 1.0),
     "jog.accel": (0.05, 1.0),
     "connection.port": (1, 65535),
+    "voice.confirm_s": (3.0, 20.0),
 }
 CHOICES: dict[str, tuple[str, ...]] = {
     "vision.dictionary": DICTIONARIES,
@@ -239,6 +250,8 @@ class DataPaths:
     snapshots: Path = REPO_ROOT / "snapshots"
     # One folder per named drop-calibration profile.
     drop_profiles: Path = REPO_ROOT / "programs" / "drop_profiles"
+    # The offline speech model, downloaded on request (not in git).
+    speech_model: Path = REPO_ROOT / "models" / "vosk-model-small-en-us-0.15"
 
 
 class SettingsStore:

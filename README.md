@@ -14,6 +14,10 @@ Install its UI dependency with `python -m pip install -r requirements-kara-gui.t
 
 The application is split between `gui/` (window, layout, navigation and feature tabs) and `core/` (shared camera, robot, vision, calibration, jogging and state logic). `OpenCV/` contains camera mapping and processing tools.
 
+## Voice
+
+The Voice page (under Workstation) listens for a fixed set of spoken commands and answers aloud: what the camera sees, the robot's status and pose, snapshots, the reach outline, seek, homing and the gripper. Recognition runs offline. Install `requirements-voice.txt`, then press Download speech model once (about 40 MB, checksum-verified, kept in `models/`). Every command goes through the station's normal checks. Anything that moves the arm also needs motion allowed in the footer and a spoken "confirm ..." naming the same command, and voice can lock motion but never allow it. A voice "stop" is a software stop, not an E-stop.
+
 ## Development
 
 Install developer/test tools with `python -m pip install -r requirements-dev.txt`. Run checks with:

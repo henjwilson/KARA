@@ -51,6 +51,7 @@ from core.seek import Seek, Visits
 from core.settings import LIMITS, DataPaths, SettingError, SettingsStore
 from core.state import StationState
 from core.vision import Measurement, Vision, draw_hud
+from core.voice import Voice
 from cube_pose import CUBE_SIDE_MM
 from placement import heading_window, plan_pick, preferred_heading, table_z
 from table_map import CALIBRATION_FRAMES, calibrate, refine_calibration
@@ -95,6 +96,7 @@ class Station:
                                         updated=self._refresh_saved_drop_points)
         self.calibration = calibration_info(paths.calibration, self.drop_profiles.active)
         self.reach_result = ""
+        self.voice = Voice(self, self.settings.voice, paths.speech_model)
         self._closing = threading.Event()
         self._requests: queue.SimpleQueue[Callable[[tuple[int, int]], None]] = queue.SimpleQueue()
         self._frame_size: tuple[int, int] | None = None
@@ -117,6 +119,7 @@ class Station:
         self.stopper.start()
         self.poller.start()
         self._vision_thread.start()
+        self.voice.start()
         self.start_camera()
         if self.settings.connection.auto_connect:
             self.connect()
@@ -127,6 +130,7 @@ class Station:
             return
         log.info("Shutting down...")
         self._closing.set()
+        self.voice.close()
         self.worker.seeking = False
         self.table_calibrator.cancel()
         self.worker.motion_enabled = False
@@ -268,7 +272,7 @@ class Station:
             visited=visited, unreachable=unreachable, picked=self.seek.picked,
             failed_picks=self.seek.failed, table_calibrating=self.table_calibrator.active,
             table_progress=self.table_calibrator.progress, confirm_prompt=self.confirm_prompt(),
-            server=self.server.state, reach_result=self.reach_result)
+            server=self.server.state, reach_result=self.reach_result, voice=self.voice.status)
 
     def confirm_prompt(self) -> str:
         return self._confirm_prompt if time.monotonic() < self._confirm_until else ""
@@ -280,7 +284,7 @@ class Station:
                     "all 4 markers must be clear")
         if worker.stopping:
             return "STOPPED: arm holding while the move is cancelled"
-        prompt = self.confirm_prompt()
+        prompt = self.confirm_prompt() or self.voice.assistant.prompt()
         if prompt:
             return prompt
         if self.drop_cal.active:
@@ -345,6 +349,7 @@ class Station:
         self.worker.seeking = False
         self.table_calibrator.cancel()
         self.worker.stop_motion()
+        self.voice.assistant.cancel()
         log.warning("STOP.")
 
     def set_motion_enabled(self, enabled: bool) -> None:
@@ -360,6 +365,7 @@ class Station:
             log.info("Motion enabled.")
             return
         log.info("Motion locked.")
+        self.voice.assistant.cancel()
         if self.worker.busy:
             self.stop()
 
@@ -454,6 +460,34 @@ class Station:
             self.end_seek()
         else:
             self.start_seek()
+
+    def workflow(self) -> str:
+        """How the running workflow would be ended, or empty if none is."""
+        if self.worker.seeking:
+            return "End seek"
+        phase = self.drop_cal.phase
+        if phase in RUNNING_PHASES:
+            return "Finish after this point"
+        if phase == Phase.READY:
+            return "Discard drop plan"
+        if self.table_calibrator.active:
+            return "Cancel calibration"
+        if self.worker.job_name == "Building reach map":
+            return "Cancel reach map"
+        return ""
+
+    def end_workflow(self) -> str:
+        """End the running workflow gracefully: the step under way finishes.
+        What was done, or empty if nothing was running."""
+        ended = self.workflow()
+        actions = {"End seek": self.end_seek,
+                   "Finish after this point": self.finish_drop_calibration,
+                   "Discard drop plan": self.reset_drop_calibration,
+                   "Cancel calibration": self.cancel_table_calibration,
+                   "Cancel reach map": self.cancel_job}
+        if ended:
+            actions[ended]()
+        return ended
 
     # -- Table calibration ------------------------------------------------------------------
 
@@ -739,6 +773,20 @@ class Station:
                 saved.append(path)
         log.info("Saved %s", ", ".join(p.name for p in saved) or "nothing")
         return saved
+
+    # -- Voice -------------------------------------------------------------------------------
+
+    def start_voice(self) -> None:
+        self.voice.listen()
+
+    def stop_voice(self) -> None:
+        self.voice.stop_listening()
+
+    def list_microphones(self) -> None:
+        self.voice.list_microphones()
+
+    def install_speech_model(self) -> None:
+        self.voice.install_model()
 
     # -- Server -------------------------------------------------------------------------------
 

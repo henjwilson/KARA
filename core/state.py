@@ -10,6 +10,7 @@ from core.drop_calibration import DropCalStatus
 from core.drop_profiles import ProfileStatus
 from core.robot import RobotStatus
 from core.vision import VisionStatus
+from core.voice import VoiceStatus
 
 
 @dataclass(frozen=True)
@@ -37,3 +38,4 @@ class StationState:
     confirm_prompt: str
     server: str
     reach_result: str
+    voice: VoiceStatus

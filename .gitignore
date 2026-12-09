@@ -23,3 +23,6 @@ Thumbs.db
 # KARA runtime output
 snapshots/
 OpenCV/*.previous.npz
+
+# Offline speech model, downloaded from the Voice page
+models/
