@@ -6,6 +6,11 @@
   University of Utah | Senior Project 2026
 </p>
 
+<p align="center">
+<img width="1087" height="689" alt="Screenshot 2026-12-08 at 7 00 15 PM" src="https://github.com/user-attachments/assets/aa5394c9-f410-4df6-9b4a-cd5861c2999a" />
+</p>
+
+
 <h3 align="center">Overview</h3>
 <p align="center">
   KARA is a six-degrees-of-freedom robot arm that integrates computer vision, robot kinematics, and voice recognition.
@@ -54,3 +59,7 @@
 
 
 <h3 align="center">Acknowledgements</h3>
+
+<p align="center">
+   This project would not be possible without Source Robotics designs, Peter Corke's toolbox, and other open source code
+</p>
