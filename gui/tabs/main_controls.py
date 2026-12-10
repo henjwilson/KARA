@@ -25,7 +25,8 @@ SHORTCUTS = (
     "H home   G calibrated home   V open   B close   Space STOP\n"
     "[ ] speed   - = acceleration   F WRF/TRF   R Rx free\n"
     "P print pose   C save pose   Y save yellow blocks\n"
-    "X seek   T T calibrate table   M M drop calibrate   1 / 2 auto exposure / focus\n"
+    "X seek   T T calibrate table   M M drop calibrate (voice on: hold M to talk)\n"
+    "1 / 2 auto exposure / focus   "
     "Z reach outline   Esc leave a text box (or quit)"
 )
 

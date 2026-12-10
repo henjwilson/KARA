@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable
@@ -38,8 +37,6 @@ INSTALL_HINT = "python -m pip install -r requirements-voice.txt"
 UNKNOWN = "[unk]"
 # A word heard with less confidence than this makes the phrase unclear.
 MIN_CONFIDENCE = 0.6
-# The room's echo of a reply dies down before the microphone listens again.
-ECHO_S = 0.4
 BLOCK_FRAMES = 4000
 
 
@@ -153,16 +150,17 @@ class Recognizer:
 class Listener(threading.Thread):
     """Listens on one microphone and passes on each phrase heard.
 
-    Audio arriving while ``muted()`` is true (KARA speaking) is thrown away,
-    and the recognizer starts afresh afterwards, so KARA never hears itself.
+    Only audio arriving while ``open()`` is true (push-to-talk held, KARA not
+    speaking) is recognized; when it closes, what was said is finished off
+    and passed on, and the recognizer starts afresh for the next press.
     """
 
     def __init__(self, model_path: Path, phrases: list[str], microphone: str,
-                 heard: Callable[[Heard], None], muted: Callable[[], bool],
+                 heard: Callable[[Heard], None], open: Callable[[], bool],
                  ready: Callable[[str], None], failed: Callable[[str], None]) -> None:
         super().__init__(name="voice-listener", daemon=True)
         self.model_path, self.phrases, self.microphone = model_path, phrases, microphone
-        self.heard, self.muted, self.ready, self.failed = heard, muted, ready, failed
+        self.heard, self.open, self.ready, self.failed = heard, open, ready, failed
         self.closing = threading.Event()
 
     def run(self) -> None:
@@ -207,19 +205,21 @@ class Listener(threading.Thread):
         raise ValueError(f"microphone '{self.microphone}' is not connected")
 
     def _listen(self, recognizer: Recognizer, samples: queue.Queue[bytes]) -> None:
-        was_muted = False
+        was_open = False
         while not self.closing.is_set():
             try:
                 audio = samples.get(timeout=0.2)
             except queue.Empty:
-                continue
-            if self.muted():
-                was_muted = True
-                continue
-            if was_muted:
+                audio = None
+            if self.open():
+                was_open = True
+                heard = recognizer.accept(audio) if audio is not None else None
+            elif was_open:
+                was_open = False
+                heard = recognizer.finish()
                 recognizer.reset()
-                was_muted = False
-            heard = recognizer.accept(audio)
+            else:
+                continue
             if heard is not None:
                 self.heard(heard)
 
@@ -244,7 +244,6 @@ class Speaker:
     def __init__(self) -> None:
         self._process: subprocess.Popen | None = None
         self._lock = threading.Lock()
-        self.ended_at = 0.0
 
     @property
     def available(self) -> bool:
@@ -271,12 +270,7 @@ class Speaker:
             if self._process.poll() is None:
                 return True
             self._process = None
-            self.ended_at = time.monotonic()
             return False
-
-    def quiet(self) -> bool:
-        """True once a reply, and its echo, are over."""
-        return not self.speaking() and time.monotonic() - self.ended_at >= ECHO_S
 
     def stop(self) -> None:
         with self._lock:
@@ -286,7 +280,6 @@ class Speaker:
         if self._process is not None and self._process.poll() is None:
             self._process.kill()
             self._process.wait(timeout=1)
-            self.ended_at = time.monotonic()
         self._process = None
 
 

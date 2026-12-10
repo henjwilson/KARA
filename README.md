@@ -16,7 +16,7 @@ The application is split between `gui/` (window, layout, navigation and feature 
 
 ## Voice
 
-The Voice page (under Workstation) listens for a fixed set of spoken commands and answers aloud: what the camera sees, the robot's status and pose, snapshots, the reach outline, seek, homing and the gripper. Recognition runs offline. Install `requirements-voice.txt`, then press Download speech model once (about 40 MB, checksum-verified, kept in `models/`). Every command goes through the station's normal checks. Anything that moves the arm also needs motion allowed in the footer, and runs as soon as it is heard clearly; voice can lock motion but never allow it, and a phrase heard unclearly can only stop or end something. A voice "stop" is a software stop, not an E-stop.
+The Voice page (under Workstation) listens for a fixed set of spoken commands and answers aloud: what the camera sees, the robot's status and pose, snapshots, the reach outline, seek, homing and the gripper. Press Turn on voice, then hold M while you speak: the microphone is heard only while M is held, and pressing M also cuts off a spoken reply (while voice is on, M doesn't start drop calibration). Seek ends by itself once nothing is left to pick, and says so. Recognition runs offline. Install `requirements-voice.txt`, then press Download speech model once (about 40 MB, checksum-verified, kept in `models/`). Every command goes through the station's normal checks. Anything that moves the arm also needs motion allowed in the footer, and runs as soon as it is heard clearly; voice can lock motion but never allow it, and a phrase heard unclearly can only stop or end something. A voice "stop" is a software stop, not an E-stop.
 
 ## Development
 

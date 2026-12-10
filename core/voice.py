@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -31,6 +32,10 @@ from core.speech import (
 log = logging.getLogger(__name__)
 
 LIST_MICROPHONES = Heard("", unclear=False)
+# The microphone stays open this long after the talk key is let go, so the
+# end of a phrase said as the key comes up isn't cut off.
+TAIL_S = 0.3
+TALK_KEY = "M"
 
 
 @dataclass(frozen=True)
@@ -169,8 +174,8 @@ class Assistant:
         if name == "unlock":
             return "For safety, motion can only be allowed with the button in the footer."
         if name == "help":
-            return ("Ask what do you see, status, or where are you. Say go home, open gripper, "
-                    "or seek yellow. Say stop at any time.")
+            return (f"Hold {TALK_KEY} while you speak. Ask what do you see, status, or where "
+                    "are you. Say go home, open gripper, or seek yellow, and stop at any time.")
         if name == "repeat":
             return self.last_reply or "I haven't said anything yet."
         if name == "status":
@@ -278,8 +283,9 @@ class VoiceStatus:
 class Voice:
     """The listener, the assistant and the speaker, on a thread of their own.
 
-    Phrases are handled one at a time on the voice thread, so the GUI never
-    waits on them.
+    The microphone is heard only while the talk key is held; pressing it also
+    cuts off a spoken reply. Phrases are handled one at a time on the voice
+    thread, so the GUI never waits on them.
     """
 
     def __init__(self, station, settings: VoiceSettings, model_path: Path) -> None:
@@ -292,6 +298,8 @@ class Voice:
         self._thread = threading.Thread(target=self._run, name="voice", daemon=True)
         self._listener: Listener | None = None
         self._lock = threading.Lock()
+        self._talking = False
+        self._released_at = 0.0
         self._status = VoiceStatus(model_ready=model_ready(model_path),
                                    can_speak=self.speaker.available)
 
@@ -301,8 +309,13 @@ class Voice:
             status = self._status
         listening = self._listener is not None and self._listener.is_alive()
         state = status.state
-        if listening and state == "Listening" and not self.speaker.quiet():
-            state = "Speaking; the microphone is paused"
+        if listening and state == "Ready":
+            if self._talking:
+                state = "Listening"
+            elif self.speaker.speaking():
+                state = f"Speaking; press {TALK_KEY} to cut it off"
+            else:
+                state = f"Hold {TALK_KEY} to talk"
         return replace(status, listening=listening, state=state)
 
     def _set(self, **changes) -> None:
@@ -324,8 +337,26 @@ class Voice:
         self._set(state="Loading the speech model...", error="", microphone="")
         self._listener = Listener(
             self.model_path, phrases(), self.settings.microphone, heard=self.hear,
-            muted=lambda: not self.speaker.quiet(), ready=self._ready, failed=self._failed)
+            open=self._open, ready=self._ready, failed=self._failed)
         self._listener.start()
+
+    def talk(self, held: bool) -> None:
+        """The talk key went down (``held``) or came up."""
+        if held:
+            self.speaker.stop()
+        elif self._talking:
+            self._released_at = time.monotonic()
+        self._talking = held
+
+    def _open(self) -> bool:
+        talking = self._talking or time.monotonic() - self._released_at < TAIL_S
+        return talking and not self.speaker.speaking()
+
+    def announce(self, text: str) -> None:
+        """Say something nobody asked for, if voice is on and replies are spoken."""
+        if self.status.listening and self.settings.spoken_replies:
+            self._set(reply=text)
+            self.speaker.say(text)
 
     def stop_listening(self) -> None:
         listener, self._listener = self._listener, None
@@ -360,8 +391,8 @@ class Voice:
         threading.Thread(target=install, name="voice-model", daemon=True).start()
 
     def _ready(self, microphone: str) -> None:
-        self._set(state="Listening", microphone=microphone)
-        log.info('Voice is listening on %s. Say "help".', microphone)
+        self._set(state="Ready", microphone=microphone)
+        log.info('Voice is on with %s. Hold %s and say "help".', microphone, TALK_KEY)
 
     def _failed(self, error: str) -> None:
         self._set(state="Off", error=error)

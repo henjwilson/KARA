@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout
 
 from core.speech import INSTALL_HINT
 from core.state import StationState
-from core.voice import phrasebook
+from core.voice import TALK_KEY, phrasebook
 from gui.tabs import (
     Page,
     SettingCheck,
@@ -21,9 +21,10 @@ from gui.tabs import (
 )
 
 DEFAULT_MICROPHONE = "System default"
-SAFETY = ("Moves need motion allowed in the footer and run as soon as they are heard "
-          "clearly; voice never allows motion. A voice stop is a software stop, not an "
-          "emergency stop.")
+SAFETY = (f"The microphone is heard only while {TALK_KEY} is held; while voice is on, "
+          f"{TALK_KEY} doesn't start drop calibration. Moves need motion allowed in the "
+          "footer and run as soon as they are heard clearly; voice never allows motion. "
+          "A voice stop is a software stop, not an emergency stop.")
 
 
 class MicrophoneChoice(_Wheel, QComboBox):
@@ -59,9 +60,10 @@ class VoicePage(Page):
         super().__init__(station)
         grid = self.section("Voice")
         row = QHBoxLayout()
-        self.start = button("Start listening", station.start_voice,
-                            "Listen on the microphone for the phrases below")
-        self.stop = button("Stop listening", station.stop_voice)
+        self.start = button("Turn on voice", station.start_voice,
+                            f"Then hold {TALK_KEY} while saying a phrase below; "
+                            f"{TALK_KEY} also cuts off a spoken reply")
+        self.stop = button("Turn off voice", station.stop_voice)
         self.download = button("Download speech model", station.install_speech_model,
                                "About 40 MB, once; recognition then runs offline")
         row.addWidget(self.start)
@@ -82,7 +84,7 @@ class VoicePage(Page):
 
         grid = self.section("Setup", advanced=True)
         self.microphone = MicrophoneChoice(station)
-        add_row(grid, "Microphone", self.microphone, tip="Used from the next Start listening")
+        add_row(grid, "Microphone", self.microphone, tip="Used from the next Turn on voice")
         self.model = label(name="muted")
         add_wide(grid, self.model)
 

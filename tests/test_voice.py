@@ -5,9 +5,11 @@ synthesized speech. No microphone is opened and nothing is said aloud."""
 
 from __future__ import annotations
 
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import wave
 
 import pytest
@@ -149,3 +151,43 @@ def test_the_recognizer_hears_only_kara_phrases(tmp_path):
     assert hear("the weather is lovely this afternoon") == []
     buried = hear("please go home now")
     assert buried and all(heard.unclear for heard in buried), buried
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("say") is None,
+                    reason="speech is synthesized with macOS say")
+@pytest.mark.skipif(bool(missing_packages()) or not model_ready(DataPaths().speech_model),
+                    reason="needs requirements-voice.txt and the speech model")
+def test_the_microphone_is_heard_only_while_the_talk_key_is_held(tmp_path, qtbot):
+    from core.speech import Listener, Recognizer
+
+    heard: list[Heard] = []
+    held = threading.Event()
+    listener = Listener(DataPaths().speech_model, phrases(), "", heard=heard.append,
+                        open=held.is_set, ready=print, failed=print)
+    recognizer = Recognizer(DataPaths().speech_model, phrases(), 16000)
+    samples: queue.Queue[bytes] = queue.Queue()
+    loop = threading.Thread(target=listener._listen, args=(recognizer, samples), daemon=True)
+    loop.start()
+
+    def speak(text: str) -> None:
+        audio = synthesize(text, tmp_path / "speech.wav")
+        for start in range(0, len(audio), 8000):
+            samples.put(audio[start:start + 8000])
+        wait_for(samples.empty, 10, qtbot, f'"{text}" to be taken from the microphone')
+        qtbot.wait(500)
+
+    try:
+        speak("go home")
+        assert heard == []
+        # What is said while the key is held is passed on once it comes up,
+        # even if the phrase hadn't ended in silence yet.
+        held.set()
+        speak("open gripper")
+        held.clear()
+        wait_for(lambda: heard, 5, qtbot, "the phrase to be passed on")
+        assert heard == [Heard("open gripper", unclear=False)]
+        speak("seek yellow")
+        assert heard == [Heard("open gripper", unclear=False)]
+    finally:
+        listener.closing.set()
+        loop.join(timeout=2)

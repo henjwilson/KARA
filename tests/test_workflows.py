@@ -87,8 +87,12 @@ def test_dry_run_seek_plans_every_block_without_a_robot(window, vision_ready, qt
     assert {"yellow", "red"} <= {line.split()[4] for line in plans}
     assert not station.worker.connected
 
-    qtbot.keyClick(window.camera, Qt.Key.Key_X)
-    wait_for(lambda: not station.state().seeking and not station.state().busy, 5, qtbot)
+    # With nothing left to pick, seek ends by itself.
+    wait_for(lambda: not station.state().seeking and not station.state().busy, 10, qtbot,
+             "seek to end once the table is clear")
+    ended = [line for line in logs() if line.startswith("No blocks left to pick")]
+    assert len(ended) == 1, ended
+    assert f"{station.state().picked} picked" in ended[0]
 
 
 def test_a_stalled_camera_cannot_finish_a_calibration(store, data_paths, table_frame, qtbot):

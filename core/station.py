@@ -224,8 +224,11 @@ class Station:
         if averaged is not None:
             self._calibrate(averaged)
         correction = self.vision.correction
-        if self.worker.seeking and target is not None and not busy and correction is not None:
-            self.seek.go_pick(target, correction)
+        if self.worker.seeking and not busy and correction is not None:
+            if target is not None:
+                self.seek.go_pick(target, correction)
+            elif self.seek.out_of_blocks():
+                self.voice.announce("No blocks left to pick. Seek ended.")
         if self.settings.vision.show_hud:
             draw_hud(view, self.hud_lines())
         return view
@@ -839,6 +842,11 @@ class Station:
         if name == "space":
             self.stop()
             return
+        # While voice is on, M is its talk key, even mid-workflow, so "end seek"
+        # or "stop" can be said at any time; otherwise M drop-calibrates.
+        if name == "m" and self.voice.status.listening:
+            self.voice.talk(True)
+            return
         if self.drop_cal.active:
             self._drop_key(name)
             return
@@ -874,10 +882,13 @@ class Station:
 
     def key_release(self, name: str) -> None:
         self.held.release(name)
+        if name == "m":
+            self.voice.talk(False)
 
     def focus_lost(self) -> None:
         """The window lost the keyboard: no key may stay held."""
         self.held.drop()
+        self.voice.talk(False)
 
     def _drop_key(self, name: str) -> None:
         phase = self.drop_cal.phase

@@ -5,8 +5,9 @@ turns its camera position into robot XY with the drop-calibrate correction,
 and plans a gripper orientation that lines the jaws up with its sides. The
 arm moves the safe height above the block, comes straight down to the TCP
 height the drop-calibrate releases had there, grips, lifts and drops the
-block at its color's destination. Ending seek lets the current pick finish;
-Stop halts the arm at once.
+block at its color's destination. Seek ends by itself once the arm is idle
+and nothing is left to pick; ending it lets the current pick finish; Stop
+halts the arm at once.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
 from collections.abc import Callable
 
 import core  # noqa: F401  (puts OpenCV/ on the import path)
@@ -24,6 +26,9 @@ from placement import Plan, plan_seek_pick
 log = logging.getLogger(__name__)
 
 DRY_RUN_PAUSE_S = 1.0
+# Long enough for a block just put down, or one the arm hid, to settle in
+# the tracker before seek decides the table is clear.
+END_WHEN_EMPTY_S = 3.0
 
 
 class Visits:
@@ -84,6 +89,7 @@ class Seek:
         self.target = ""
         self.picked = 0
         self.failed = 0
+        self._empty_since: float | None = None
 
     @property
     def active(self) -> bool:
@@ -104,6 +110,7 @@ class Seek:
         self.visits.clear()
         clear_tracks()
         self.picked = self.failed = 0
+        self._empty_since = None
         colors = " and ".join(settings.colors)
         if settings.dry_run:
             self.worker.seeking = True
@@ -124,8 +131,25 @@ class Seek:
             self.worker.seeking = False
             log.info("Seek off; finishing the current pick.")
 
+    def out_of_blocks(self) -> bool:
+        """Called while seeking with the arm idle and nothing left to pick:
+        True once that has lasted END_WHEN_EMPTY_S, and seek then ends."""
+        now = time.monotonic()
+        if self._empty_since is None:
+            self._empty_since = now
+        if now - self._empty_since < END_WHEN_EMPTY_S or not self.worker.seeking:
+            return False
+        self.worker.seeking = False
+        self._empty_since = None
+        _, unreachable = self.visits.counts
+        skipped = f" ({unreachable} out of reach)" if unreachable else ""
+        log.info("No blocks left to pick in view%s: seek ended after %d picked, %d failed.",
+                 skipped, self.picked, self.failed)
+        return True
+
     def go_pick(self, target: tuple[float, float, float, float, str], correction) -> None:
         x, y, yaw, height, color = target
+        self._empty_since = None
         z = correction.pick_z(x, y, height)
         settings = self.store.snapshot("seek")
         worker = self.worker
