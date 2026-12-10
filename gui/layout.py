@@ -147,7 +147,8 @@ class MainWindow(QMainWindow):
         camera_layout.setSpacing(0)
         camera_layout.addWidget(self.camera)
         self.pages: list[Page] = [
-            CameraPage(station, self.toggle_expanded), MainPage(station), SeekPage(station),
+            CameraPage(station, self.toggle_expanded, self.camera), MainPage(station),
+            SeekPage(station),
             VoicePage(station), CalibratePage(station), CalibrateDropPage(station),
             DetectionPage(station), WorkspacePage(station), ConnectionPage(station)]
         self.stack = QStackedWidget()

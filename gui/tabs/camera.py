@@ -14,7 +14,7 @@ RESOLUTIONS = ((640, 480), (1280, 720), (1920, 1080))
 class CameraPage(Page):
     title = "Camera"
 
-    def __init__(self, station, expand) -> None:
+    def __init__(self, station, expand, camera_view) -> None:
         super().__init__(station)
         grid = self.section("Camera")
         self.status = label(name="value")
@@ -31,6 +31,27 @@ class CameraPage(Page):
         buttons.addWidget(self.expand)
         buttons.addStretch()
         add_wide(grid, buttons)
+
+        overlay_row = QHBoxLayout()
+        self.reference_overlay = QCheckBox("Overlay saved table snapshot")
+        self.reference_overlay.setToolTip(
+            "Blend the Dec 8 full-table snapshot over the live view; assumes the camera "
+            "has not moved")
+        self.reference_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.reference_opacity.setRange(0, 100)
+        self.reference_opacity.setValue(45)
+        self.reference_opacity.setMaximumWidth(220)
+        self.reference_opacity.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reference_overlay.toggled.connect(
+            lambda enabled: camera_view.set_reference_overlay(
+                enabled, self.reference_opacity.value() / 100))
+        self.reference_opacity.valueChanged.connect(
+            lambda value: camera_view.set_reference_overlay(
+                self.reference_overlay.isChecked(), value / 100))
+        overlay_row.addWidget(self.reference_overlay)
+        overlay_row.addWidget(label("Opacity"), 0)
+        overlay_row.addWidget(self.reference_opacity, 1)
+        add_wide(grid, overlay_row)
 
         grid = self.section("Exposure and focus")
         # This section's default spare column is column 5; keep it with the

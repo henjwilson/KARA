@@ -124,8 +124,6 @@ class VoiceSettings:
     # Empty is the system's default input.
     microphone: str = ""
     spoken_replies: bool = True
-    # Time to say "confirm ..." for a move, from when KARA finishes asking.
-    confirm_s: float = 8.0
 
 
 @dataclass
@@ -168,7 +166,6 @@ LIMITS: dict[str, tuple[float, float]] = {
     "jog.speed": (0.05, 1.0),
     "jog.accel": (0.05, 1.0),
     "connection.port": (1, 65535),
-    "voice.confirm_s": (3.0, 20.0),
 }
 CHOICES: dict[str, tuple[str, ...]] = {
     "vision.dictionary": DICTIONARIES,

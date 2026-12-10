@@ -11,7 +11,6 @@ from core.voice import phrasebook
 from gui.tabs import (
     Page,
     SettingCheck,
-    SettingFloat,
     _Wheel,
     add_row,
     add_wide,
@@ -22,8 +21,9 @@ from gui.tabs import (
 )
 
 DEFAULT_MICROPHONE = "System default"
-SAFETY = ("Moves need motion allowed in the footer and a spoken confirm; voice never allows "
-          "motion. A voice stop is a software stop, not an emergency stop.")
+SAFETY = ("Moves need motion allowed in the footer and run as soon as they are heard "
+          "clearly; voice never allows motion. A voice stop is a software stop, not an "
+          "emergency stop.")
 
 
 class MicrophoneChoice(_Wheel, QComboBox):
@@ -83,9 +83,6 @@ class VoicePage(Page):
         grid = self.section("Setup", advanced=True)
         self.microphone = MicrophoneChoice(station)
         add_row(grid, "Microphone", self.microphone, tip="Used from the next Start listening")
-        add_row(grid, "Time to confirm", self.bind(SettingFloat(
-            station, "voice.confirm_s", 1.0, 0, " s")),
-            tip="How long a move waits for its spoken confirm, from when KARA has asked")
         self.model = label(name="muted")
         add_wide(grid, self.model)
 

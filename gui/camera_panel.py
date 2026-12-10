@@ -15,6 +15,8 @@ from gui import theme
 REFRESH_MS = 33
 OFFLINE_PLACEHOLDER = QImage(str(Path(__file__).resolve().parents[1]
                                  / "assets" / "camera_offline_placeholder.png"))
+REFERENCE_IMAGE = QImage(str(Path(__file__).resolve().parents[1]
+                             / "snapshots" / "kara-20261208-012408.png"))
 
 
 class CameraView(QWidget):
@@ -33,10 +35,18 @@ class CameraView(QWidget):
         self._image: QImage | None = None
         self._array: np.ndarray | None = None
         self._state = ""
+        self._reference_overlay = False
+        self._reference_opacity = 0.45
         self.shown_id = 0
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.poll)
         self._timer.start(REFRESH_MS)
+
+    def set_reference_overlay(self, enabled: bool, opacity: float = 0.45) -> None:
+        """Show the saved full-table snapshot over the live camera frame."""
+        self._reference_overlay = enabled
+        self._reference_opacity = max(0.0, min(1.0, opacity))
+        self.update()
 
     def poll(self) -> None:
         state = self.station.camera.status.state
@@ -83,6 +93,10 @@ class CameraView(QWidget):
             painter.setClipPath(path)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawImage(rect, self._image)
+            if self._reference_overlay and not REFERENCE_IMAGE.isNull():
+                painter.setOpacity(self._reference_opacity)
+                painter.drawImage(rect, REFERENCE_IMAGE)
+                painter.setOpacity(1.0)
         else:
             status = self.station.camera.status
             if status.state == "stopped" and not OFFLINE_PLACEHOLDER.isNull():

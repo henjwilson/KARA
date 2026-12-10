@@ -3,9 +3,8 @@
 Everything heard becomes a call to the station's own methods, so voice goes
 through the same interlocks as the keys and buttons. Anything that moves the
 arm also needs motion allowed in the footer (voice can lock motion but never
-allow it) and a spoken "confirm ..." naming the same command, checked again
-against the station's state when it arrives. A phrase heard unclearly can
-only stop or end something. Voice is not a safety system: STOP and the
+allow it), and runs as soon as it is heard clearly. A phrase heard unclearly
+can only stop or end something. Voice is not a safety system: STOP and the
 hardware E-stop are.
 """
 
@@ -14,8 +13,6 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-import time
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -33,7 +30,6 @@ from core.speech import (
 
 log = logging.getLogger(__name__)
 
-CONFIRM = "confirm "
 LIST_MICROPHONES = Heard("", unclear=False)
 
 
@@ -43,10 +39,10 @@ class Command:
     phrases: tuple[str, ...]
     # Stops or ends something: runs at once, even if heard unclearly.
     safe: bool = False
-    # Moves the arm: needs motion allowed and a spoken confirm.
+    # Moves the arm: needs motion allowed.
     motion: bool = False
-    # Needs a spoken confirm though it doesn't move the arm.
-    confirm: bool = False
+    # Starts a workflow: refused while the arm or another workflow is busy.
+    starts: bool = False
     hint: str = ""
 
 
@@ -56,7 +52,6 @@ COMMANDS: tuple[Command, ...] = (
     Command("end", ("end seek", "end workflow", "finish"), safe=True,
             hint="end the running workflow gracefully"),
     Command("lock", ("lock motion",), safe=True),
-    Command("cancel", ("cancel", "never mind"), safe=True, hint="drop a move awaiting confirm"),
     Command("status", ("status", "what are you doing")),
     Command("blocks", ("what do you see", "how many blocks")),
     Command("pose", ("where are you", "read pose")),
@@ -68,14 +63,14 @@ COMMANDS: tuple[Command, ...] = (
     Command("connect", ("connect",)),
     Command("unlock", ("allow motion", "unlock motion"),
             hint="refused: motion is allowed only in the footer"),
-    Command("calibrate_table", ("calibrate table", "calibrate the table"), confirm=True),
+    Command("calibrate_table", ("calibrate table", "calibrate the table"), starts=True),
     Command("home", ("go home", "home"), motion=True),
     Command("calibrated_home", ("calibrated home",), motion=True,
             hint="every joint seeks its limit switch"),
     Command("open", ("open gripper", "open the gripper"), motion=True),
     Command("close", ("close gripper", "close the gripper"), motion=True),
     Command("seek", ("start seek", "seek", "pick up the blocks"), motion=True,
-            hint="the colors chosen under Seek/Pick; no confirm in dry run"),
+            hint="the colors chosen under Seek/Pick"),
     *(Command(f"seek_{color}", (f"seek {color}", f"pick up {color}",
                                 f"pick up the {color} blocks"), motion=True,
               hint=f"seek {color} blocks only")
@@ -90,112 +85,41 @@ def normalize(text: str) -> str:
 
 def phrases() -> list[str]:
     """Every phrase the recognizer may hear."""
-    spoken = list(BY_PHRASE)
-    spoken += [CONFIRM + p for c in COMMANDS if c.motion or c.confirm for p in c.phrases]
-    return spoken
+    return list(BY_PHRASE)
 
 
 def phrasebook() -> list[tuple[str, str]]:
     """(what to say, what it does) for each command, for the Voice page."""
-    rows = []
-    for command in COMMANDS:
-        note = command.hint
-        if command.motion or command.confirm:
-            note = "; ".join(filter(None, [f'then "confirm {command.phrases[0]}"', note]))
-        rows.append((" / ".join(command.phrases), note))
-    return rows
-
-
-@dataclass
-class Pending:
-    command: Command
-    phrase: str
-    until: float
+    return [(" / ".join(command.phrases), command.hint) for command in COMMANDS]
 
 
 class Assistant:
     """Turns phrases into station commands and answers in a short sentence."""
 
-    def __init__(self, station, settings: VoiceSettings,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, station) -> None:
         self.station = station
-        self.settings = settings
-        self.clock = clock
         self.last_reply = ""
-        self._pending: Pending | None = None
-        # Re-entrant: the stop command calls station.stop, which cancels here.
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
 
     def handle(self, text: str, unclear: bool = False) -> str:
         phrase = normalize(text)
         if not phrase:
             return ""
-        confirming = phrase.startswith(CONFIRM)
-        command = BY_PHRASE.get(phrase.removeprefix(CONFIRM) if confirming else phrase)
-        if confirming and command is not None and not (command.motion or command.confirm):
-            command = None
+        command = BY_PHRASE.get(phrase)
         with self._lock:
-            reply = self._handle(command, phrase, confirming, unclear)
+            reply = self._handle(command, unclear)
             if command is None or command.name != "repeat":
                 self.last_reply = reply
             return reply
 
-    def _handle(self, command: Command | None, phrase: str, confirming: bool,
-                unclear: bool) -> str:
-        pending = self._live_pending()
+    def _handle(self, command: Command | None, unclear: bool) -> str:
         if command is None:
             return "Sorry, I don't know that one. Say help for what I can do."
         if unclear and not command.safe:
-            if confirming and pending is not None:
-                return f"I didn't catch that clearly. Say confirm {pending.phrase} again."
             return "I didn't catch that clearly; please say it again."
         if command.safe:
             return self._run(command)
-        if confirming:
-            if pending is None:
-                return "Nothing is waiting to be confirmed."
-            self._pending = None
-            if pending.command is not command:
-                return f"That didn't match, so I cancelled {pending.phrase}."
-            return self._refusal(command) or self._run(command)
-        refusal = self._refusal(command)
-        if refusal:
-            return refusal
-        if self._needs_confirm(command):
-            self._pending = Pending(command, command.phrases[0],
-                                    self.clock() + self.settings.confirm_s)
-            return f"Say confirm {command.phrases[0]}."
-        return self._run(command)
-
-    def _live_pending(self) -> Pending | None:
-        if self._pending is not None and self.clock() > self._pending.until:
-            self._pending = None
-        return self._pending
-
-    def _needs_confirm(self, command: Command) -> bool:
-        if command.name.startswith("seek") and self.station.settings.seek.dry_run:
-            return False
-        return command.motion or command.confirm
-
-    def cancel(self) -> str:
-        """Forget a command awaiting confirm; what was forgotten."""
-        with self._lock:
-            pending, self._pending = self._live_pending(), None
-            return pending.phrase if pending else ""
-
-    def restart_window(self) -> None:
-        """The confirm prompt has just been said: the time to answer starts now."""
-        with self._lock:
-            if self._live_pending() is not None:
-                self._pending.until = self.clock() + self.settings.confirm_s
-
-    def prompt(self) -> str:
-        with self._lock:
-            pending = self._live_pending()
-            if pending is None:
-                return ""
-            left = max(0.0, pending.until - self.clock())
-            return f'VOICE: say "confirm {pending.phrase}" ({left:.0f} s)'
+        return self._refusal(command) or self._run(command)
 
     # -- What each command needs ----------------------------------------------------------
 
@@ -213,7 +137,7 @@ class Assistant:
                 return "The E-stop is pressed."
             if not state.motion_enabled:
                 return "Motion is locked. Allow it in the footer first."
-        if not (command.motion or command.confirm):
+        if not (command.motion or command.starts):
             return ""
         if state.stopping:
             return "The arm is still stopping."
@@ -242,14 +166,11 @@ class Assistant:
         if name == "lock":
             station.set_motion_enabled(False)
             return "Motion locked."
-        if name == "cancel":
-            cancelled = self.cancel()
-            return f"Cancelled {cancelled}." if cancelled else "Nothing to cancel."
         if name == "unlock":
             return "For safety, motion can only be allowed with the button in the footer."
         if name == "help":
             return ("Ask what do you see, status, or where are you. Say go home, open gripper, "
-                    "or seek yellow, then confirm. Say stop at any time.")
+                    "or seek yellow. Say stop at any time.")
         if name == "repeat":
             return self.last_reply or "I haven't said anything yet."
         if name == "status":
@@ -347,7 +268,6 @@ class VoiceStatus:
     heard: str = ""
     reply: str = ""
     error: str = ""
-    prompt: str = ""
     model_ready: bool = False
     installing: bool = False
     missing: str = ""
@@ -365,7 +285,7 @@ class Voice:
     def __init__(self, station, settings: VoiceSettings, model_path: Path) -> None:
         self.settings = settings
         self.model_path = model_path
-        self.assistant = Assistant(station, settings)
+        self.assistant = Assistant(station)
         self.speaker = Speaker()
         self._inbox: queue.SimpleQueue[Heard] = queue.SimpleQueue()
         self._closing = threading.Event()
@@ -374,7 +294,6 @@ class Voice:
         self._lock = threading.Lock()
         self._status = VoiceStatus(model_ready=model_ready(model_path),
                                    can_speak=self.speaker.available)
-        self._spoke = False
 
     @property
     def status(self) -> VoiceStatus:
@@ -384,8 +303,7 @@ class Voice:
         state = status.state
         if listening and state == "Listening" and not self.speaker.quiet():
             state = "Speaking; the microphone is paused"
-        return replace(status, listening=listening, state=state,
-                       prompt=self.assistant.prompt())
+        return replace(status, listening=listening, state=state)
 
     def _set(self, **changes) -> None:
         with self._lock:
@@ -414,10 +332,6 @@ class Voice:
         if listener is not None:
             listener.closing.set()
             listener.join(timeout=2)
-            cancelled = self.assistant.cancel()
-            if cancelled:
-                log.info("Voice: stopped listening; %s is no longer awaiting confirm.",
-                         cancelled)
         self._set(state="Off", microphone="")
 
     def hear(self, heard: Heard) -> None:
@@ -456,9 +370,6 @@ class Voice:
     def _run(self) -> None:
         self._set(missing=missing_packages())
         while not self._closing.is_set():
-            if self._spoke and self.speaker.quiet():
-                self._spoke = False
-                self.assistant.restart_window()
             try:
                 heard = self._inbox.get(timeout=0.1)
             except queue.Empty:
@@ -476,4 +387,3 @@ class Voice:
             self._set(heard=heard.text + unclear, reply=reply)
             if reply and self.settings.spoken_replies:
                 self.speaker.say(reply)
-                self._spoke = True

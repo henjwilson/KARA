@@ -284,7 +284,7 @@ class Station:
                     "all 4 markers must be clear")
         if worker.stopping:
             return "STOPPED: arm holding while the move is cancelled"
-        prompt = self.confirm_prompt() or self.voice.assistant.prompt()
+        prompt = self.confirm_prompt()
         if prompt:
             return prompt
         if self.drop_cal.active:
@@ -349,7 +349,6 @@ class Station:
         self.worker.seeking = False
         self.table_calibrator.cancel()
         self.worker.stop_motion()
-        self.voice.assistant.cancel()
         log.warning("STOP.")
 
     def set_motion_enabled(self, enabled: bool) -> None:
@@ -365,7 +364,6 @@ class Station:
             log.info("Motion enabled.")
             return
         log.info("Motion locked.")
-        self.voice.assistant.cancel()
         if self.worker.busy:
             self.stop()
 

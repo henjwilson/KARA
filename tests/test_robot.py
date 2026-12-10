@@ -141,6 +141,27 @@ def test_stop_halts_a_pick_midway_and_end_lets_it_finish(window, sim_station, vi
     assert station.state().picked == 1 and not station.state().busy
 
 
+def test_each_drop_off_starts_a_fresh_left_to_right_scan(window, sim_station, vision_ready,
+                                                        qtbot, logs):
+    station = sim_station
+    allow_motion(window, qtbot)
+    home(window, station, qtbot, logs)
+
+    def picks() -> list[str]:
+        return [line.split("Picking ", 1)[1] for line in logs() if "Picking " in line]
+
+    # The still camera keeps showing the picked block, as if a new one had
+    # been put in its place: once it is dropped off, seek goes straight back
+    # to the leftmost block instead of counting that spot as done.
+    press(window, qtbot, Qt.Key.Key_X)
+    wait_for(lambda: station.state().picked == 1, 120, qtbot, "the first pick")
+    wait_for(lambda: len(picks()) == 2, 60, qtbot, "the next pick")
+    assert picks()[1] == picks()[0]
+    assert station.state().visited == 1 and station.state().unreachable == 0
+    press(window, qtbot, Qt.Key.Key_Space)
+    wait_for(lambda: not station.state().busy, 10, qtbot, "the stop")
+
+
 def test_drop_calibration_to_the_hand_lowering_then_stop(window, sim_station, vision_ready,
                                                          data_paths, qtbot, logs):
     station = sim_station

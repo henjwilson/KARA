@@ -299,13 +299,20 @@ def _fit_by_leave_one_out(src: np.ndarray, values: np.ndarray) -> tuple[_ThinPla
     best = None
     for smoothing in SMOOTHING_CHOICES:
         errors = []
-        for i in range(len(src)):
-            keep = np.arange(len(src)) != i
-            fit = _ThinPlate(src[keep], values[keep], smoothing)
-            errors.append(float(np.linalg.norm(fit(src[i])[0] - values[i])))
+        try:
+            for i in range(len(src)):
+                keep = np.arange(len(src)) != i
+                fit = _ThinPlate(src[keep], values[keep], smoothing)
+                errors.append(float(np.linalg.norm(fit(src[i])[0] - values[i])))
+        except np.linalg.LinAlgError:
+            # Some point sets leave the extreme smoothings too badly
+            # conditioned to solve; the other choices still apply.
+            continue
         error = float(np.mean(errors))
         if best is None or error < best[1]:
             best = (smoothing, error)
+    if best is None:
+        raise np.linalg.LinAlgError("No smoothing gave a solvable fit for these pairs.")
     return _ThinPlate(src, values, best[0]), best[1]
 
 
