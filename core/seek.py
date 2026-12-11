@@ -17,6 +17,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 import core  # noqa: F401  (puts OpenCV/ on the import path)
 from core.robot import ROBOT_ERRORS, RobotWorker
@@ -29,6 +30,18 @@ DRY_RUN_PAUSE_S = 1.0
 # Long enough for a block just put down, or one the arm hid, to settle in
 # the tracker before seek decides the table is clear.
 END_WHEN_EMPTY_S = 3.0
+
+
+def turned(x: float, y: float, plan: Plan, j1_offset_deg: float) -> tuple[float, float, Plan]:
+    """The pick with J1 turned by ``j1_offset_deg``: the joint angles, and the
+    TCP XY swung by the same angle about the base axis (positive J1 swings
+    the tool counter-clockwise seen from above)."""
+    if not j1_offset_deg:
+        return x, y, plan
+    a = math.radians(j1_offset_deg)
+    angles = [plan.angles[0] + j1_offset_deg, *plan.angles[1:]]
+    return (x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a),
+            replace(plan, angles=angles))
 
 
 class Visits:
@@ -164,8 +177,9 @@ class Seek:
                                 "here; skipping.", x, y, yaw)
                     self.visits.give_up(x, y)
                 elif settings.dry_run:
+                    px, py, _ = turned(*planned, settings.j1_offset_deg)
                     log.info("Dry run: would pick %s at X=%.1f Y=%.1f Z=%.1f mm  %s",
-                             color, planned[0], planned[1], z, planned[2].describe())
+                             color, px, py, z, planned[2].describe())
                     worker.pause(DRY_RUN_PAUSE_S)
                     self.picked += 1
                 else:
@@ -183,6 +197,7 @@ class Seek:
         otherwise carry on driving the arm."""
         worker = self.worker
         rbt = worker.rbt
+        x, y, plan = turned(x, y, plan, settings.j1_offset_deg)
         log.info("Picking %s at X=%.1f Y=%.1f Z=%.1f mm  %s", color, x, y, z, plan.describe())
         above = None
         try:

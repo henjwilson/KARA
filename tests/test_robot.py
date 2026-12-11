@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from core.drop_calibration import Phase
+from core.settings import SettingError
 from gui.navigation import CATEGORIES
 
 pytestmark = pytest.mark.simulator
@@ -206,3 +207,34 @@ def test_drop_calibration_to_the_hand_lowering_then_stop(window, sim_station, vi
     held = settled_pose(station, qtbot)
     assert math.dist(held[:3], lowered[:3]) < 0.5
     assert data_paths.coords_csv.read_bytes() == rows
+
+
+def test_the_j1_offset_turns_each_pick_about_the_base(store):
+    import numpy as np
+    import parol6.PAROL6_ROBOT as model
+    from placement import plan_pick, preferred_heading
+
+    from core.seek import turned
+
+    def tcp_xy(angles) -> np.ndarray:
+        return np.asarray(model.robot.fkine(np.radians(angles)))[:2, 3] * 1000
+
+    x, y, z = 200.0, 50.0, -12.0
+    plan = plan_pick(x, y, z, 50.0, 0.0, prefer=preferred_heading(x, y, z, 50.0))
+    assert np.allclose(tcp_xy(plan.angles), (x, y), atol=0.1)
+    # The turned XY is exactly where the turned joints put the tool, so the
+    # straight descent from above the block doesn't slide sideways.
+    for offset in (1.06, -2.5):
+        tx, ty, moved = turned(x, y, plan, offset)
+        assert moved.angles[0] == pytest.approx(plan.angles[0] + offset)
+        assert moved.angles[1:] == plan.angles[1:]
+        assert np.allclose(tcp_xy(moved.angles), (tx, ty), atol=0.1)
+        assert math.dist((tx, ty), (x, y)) == pytest.approx(
+            math.hypot(x, y) * math.radians(abs(offset)), rel=0.01)
+    assert turned(x, y, plan, 0.0) == (x, y, plan)
+
+    for bad in (float("nan"), float("inf"), 6.0, -6.0):
+        store.set("seek.j1_offset_deg", 0.5)
+        with pytest.raises(SettingError):
+            store.set("seek.j1_offset_deg", bad)
+        assert store.get("seek.j1_offset_deg") == 0.5

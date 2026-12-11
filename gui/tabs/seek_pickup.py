@@ -154,6 +154,11 @@ class SeekPage(Page):
         add_row(grid, "Grip settle", self.bind(SettingFloat(
             station, "seek.grip_settle_s", 0.1, 1, " s")),
             tip="Lets the arm stop swaying before the jaws close")
+        add_row(grid, "J1 offset", self.bind(SettingFloat(
+            station, "seek.j1_offset_deg", 0.05, 2, " deg")),
+            tip="Added to J1 on every pick, swinging it about the base (+ is "
+                "counter-clockwise from above). For an arm turned since the drop pairs were "
+                "recorded; keep 0 with pairs recorded as the arm is now")
 
         grid = self.section("Target details", advanced=True)
         add_row(grid, "Confirmation frames", self.bind(SettingInt(station,
