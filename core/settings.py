@@ -84,6 +84,9 @@ class SeekSettings:
     forget_after_frames: int = 30
     pick_stacked: bool = True
     dry_run: bool = False
+    # Degrees added to J1 on every pick, turning the pick about the base axis:
+    # for when the arm sits turned from where the drop pairs were recorded.
+    j1_offset_deg: float = 0.0
 
 
 @dataclass
@@ -157,6 +160,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "seek.grip_settle_s": (0.0, 10.0),
     "seek.visited_radius_mm": (5.0, 100.0),
     "seek.forget_after_frames": (1, 600),
+    "seek.j1_offset_deg": (-5.0, 5.0),
     "drop.points": (1, 200),
     "drop.safe_height_mm": (20.0, 150.0),
     "drop.stop_height_mm": (2.0, 100.0),
