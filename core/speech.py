@@ -38,6 +38,7 @@ UNKNOWN = "[unk]"
 # A word heard with less confidence than this makes the phrase unclear.
 MIN_CONFIDENCE = 0.6
 BLOCK_FRAMES = 4000
+LEAD_IN_S = 0.4
 
 
 def missing_packages() -> str:
@@ -121,6 +122,12 @@ class Recognizer:
         self._rec = KaldiRecognizer(self._model, rate,
                                     json.dumps(sorted(set(phrases)) + [UNKNOWN]))
         self._rec.SetWords(True)
+        self._lead_in = bytes(2 * int(rate * LEAD_IN_S))
+
+    def lead_in(self) -> Heard | None:
+        """Silence before the first word: the recognizer drops a word it hears
+        right from the start, which a talk key that opens mid-breath causes."""
+        return self.accept(self._lead_in)
 
     def accept(self, audio: bytes) -> Heard | None:
         """The phrase that just ended in ``audio``, if one did."""
@@ -150,9 +157,9 @@ class Recognizer:
 class Listener(threading.Thread):
     """Listens on one microphone and passes on each phrase heard.
 
-    Only audio arriving while ``open()`` is true (push-to-talk held, KARA not
-    speaking) is recognized; when it closes, what was said is finished off
-    and passed on, and the recognizer starts afresh for the next press.
+    Only audio arriving while ``open()`` is true (push-to-talk held) is
+    recognized; when it closes, everything said during that press is passed
+    on as one phrase, and the recognizer starts afresh for the next press.
     """
 
     def __init__(self, model_path: Path, phrases: list[str], microphone: str,
@@ -206,22 +213,38 @@ class Listener(threading.Thread):
 
     def _listen(self, recognizer: Recognizer, samples: queue.Queue[bytes]) -> None:
         was_open = False
+        pieces: list[Heard] = []
         while not self.closing.is_set():
             try:
                 audio = samples.get(timeout=0.2)
             except queue.Empty:
                 audio = None
             if self.open():
-                was_open = True
-                heard = recognizer.accept(audio) if audio is not None else None
+                if not was_open:
+                    was_open = True
+                    pieces = []
+                    piece = recognizer.lead_in()
+                else:
+                    piece = None
+                if audio is not None:
+                    piece = recognizer.accept(audio)
+                if piece is not None:
+                    pieces.append(piece)
             elif was_open:
                 was_open = False
-                heard = recognizer.finish()
+                final = recognizer.finish()
                 recognizer.reset()
-            else:
-                continue
-            if heard is not None:
-                self.heard(heard)
+                heard = combine([*pieces, *([final] if final is not None else [])])
+                if heard is not None:
+                    self.heard(heard)
+
+
+def combine(pieces: list[Heard]) -> Heard | None:
+    """One press of the talk key is one command, however many pauses the
+    recognizer split it at."""
+    if not pieces:
+        return None
+    return Heard(" ".join(p.text for p in pieces), any(p.unclear for p in pieces))
 
 
 def speak_command(text: str) -> tuple[list[str], dict[str, str]] | None:

@@ -399,6 +399,11 @@ class Station:
         worker.submit("Closing gripper" if close else "Opening gripper",
                       lambda: worker.gripper(close=close))
 
+    def wave(self) -> None:
+        if self._seek_blocks("wave"):
+            return
+        self.worker.submit("Waving", self.worker.wave)
+
     def _seek_blocks(self, action: str) -> bool:
         if self.worker.seeking:
             log.warning("End seek or press Space before you %s.", action)

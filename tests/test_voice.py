@@ -54,8 +54,27 @@ def test_voice_answers_from_the_station_and_runs_what_needs_no_motion(
     assert "I don't know" in say("where are you")
     assert say("sing a song").startswith("Sorry")
 
+    # The words matter, not the exact wording.
+    assert station.set_setting("vision.show_labels", False) == ""
+    assert say("show me what you see") == "I see 3 blocks: 2 yellow and 1 red."
+    assert station.settings.vision.show_labels is True
+    assert say("how many blocks are there") == "I see 3 blocks: 2 yellow and 1 red."
+    assert say("how many yellow ones are there") == "I see 2 yellow blocks."
+    assert say("how many red blocks") == "I see 1 red block."
+    assert say("how many green blocks are there") == "I don't see any green blocks."
+    assert say("where is the red block").startswith("The red block is ")
+    assert say("where are the yellow ones").startswith("The nearest yellow block is ")
+    assert say("how many have you picked") == "I haven't picked any blocks yet."
+    assert say("who are you").startswith("I'm KARA")
+    assert say("thank you") == "You're welcome. Happy to help."
+    # A lone color or verb is not a command.
+    assert say("blue").startswith("Sorry")
+    assert say("open").startswith("Sorry")
+
     # Moves are refused without a robot, and voice can't allow motion.
     assert say("go home") == "The robot isn't connected."
+    assert say("wave") == "The robot isn't connected."
+    assert say("clean up the table") == "The robot isn't connected."
     assert "allowed with the button" in say("allow motion")
     assert not station.state().motion_enabled and not station.state().busy
 
@@ -70,7 +89,7 @@ def test_voice_answers_from_the_station_and_runs_what_needs_no_motion(
     # A dry-run seek moves nothing; it seeks only the color asked for, and
     # the footer's End workflow is voice's too.
     assert station.set_setting("seek.dry_run", True) == ""
-    assert say("seek red") == (
+    assert say("find the red ones") == (
         "Dry run: looking for red blocks. Nothing will move.")
     assert station.settings.seek.colors == ["red"]
     wait_for(lambda: station.state().seeking, 5, qtbot, "seek to start")
@@ -119,6 +138,77 @@ def test_voice_moves_at_once_but_only_when_allowed_and_heard_clearly(say, window
     wait_for(lambda: sum(line == "STOP." for line in logs()) > stops, 5, qtbot)
 
 
+@pytest.mark.simulator
+def test_voice_wave_homes_then_nods_the_wrist_and_stop_ends_it(say, window, sim_station,
+                                                               qtbot, logs):
+    station = sim_station
+    qtbot.mouseClick(window.motion, Qt.MouseButton.LeftButton)
+    wait_for(lambda: station.state().motion_enabled, 2, qtbot)
+
+    assert say("say hello") == "Hello! Going home, then waving."
+    wait_for(lambda: "Wave done." in logs(), 120, qtbot, "the wave")
+    wait_for(lambda: not station.state().busy, 5, qtbot)
+    # It ends where it started, at home with the wrist level.
+    assert abs(station.worker.rbt.angles()[4]) < 1.0
+
+    # STOP aborts a wave part way, like any other move.
+    assert say("wave") == "Hello! Going home, then waving."
+    wait_for(lambda: logs().count("Waving...") == 2, 60, qtbot, "the second wave to start")
+    assert say("stop").startswith("Stopped.")
+    wait_for(lambda: not station.state().busy, 10, qtbot, "the wave to stop")
+    assert logs().count("Wave done.") == 1
+
+
+def test_kara_stays_quiet_while_the_talk_key_is_held_and_drops_stale_replies(
+        window, vision_ready, qtbot, logs, monkeypatch):
+    """Holding the talk key must never be talked over: not by the reply to the
+    phrase being said, and not by a reply to an earlier phrase that only
+    finishes after the key went down again."""
+    station = vision_ready
+    voice = station.voice
+    said: list[str] = []
+    monkeypatch.setattr(voice.speaker, "say", said.append)
+    assert station.set_setting("voice.spoken_replies", True) == ""
+
+    def handled(text: str) -> int:
+        return sum(line.startswith(f'Voice heard "{text}"') for line in logs())
+
+    def hear(text: str) -> None:
+        before = handled(text)
+        voice.hear(Heard(text, unclear=False))
+        wait_for(lambda: handled(text) > before, 5, qtbot, f'a reply to "{text}"')
+
+    # A reply heard with the key up is spoken.
+    hear("what do you see")
+    assert said == ["I see 3 blocks: 2 yellow and 1 red."]
+
+    # With the key held, nothing is said, though the command still runs and
+    # its reply is shown.
+    voice.talk(True)
+    hear("hide reach")
+    assert station.settings.vision.show_reach is False
+    assert voice.status.reply == "Reach outline hidden."
+    voice.talk(False)
+    assert said == ["I see 3 blocks: 2 yellow and 1 red."]
+
+    # A reply still being worked out when the key is pressed again is only
+    # shown, even once the key is back up: the assistant's lock holds the
+    # phrase past a whole new press.
+    qtbot.wait(400)
+    with voice.assistant._lock:
+        voice.hear(Heard("show reach", unclear=False))
+        qtbot.wait(100)
+        voice.talk(True)
+        voice.talk(False)
+        qtbot.wait(400)
+    wait_for(lambda: handled("show reach") == 1, 5, qtbot, "the stale phrase to be handled")
+    assert station.settings.vision.show_reach is True
+    assert voice.status.reply == "Reach outline shown."
+    assert said == ["I see 3 blocks: 2 yellow and 1 red."]
+    hear("status")
+    assert len(said) == 2 and said[1].startswith("The robot isn't connected.")
+
+
 def synthesize(text: str, path) -> bytes:
     subprocess.run(["say", "-o", str(path), "--data-format=LEI16@16000", text], check=True,
                    timeout=30)
@@ -131,26 +221,34 @@ def synthesize(text: str, path) -> bytes:
 @pytest.mark.skipif(bool(missing_packages()) or not model_ready(DataPaths().speech_model),
                     reason="needs requirements-voice.txt and the speech model")
 def test_the_recognizer_hears_only_kara_phrases(tmp_path):
-    from core.speech import Recognizer
+    from core.speech import Recognizer, combine
+    from core.voice import parse
 
-    def hear(text: str) -> list[Heard]:
+    recognizer = Recognizer(DataPaths().speech_model, phrases(), 16000)
+
+    def hear(text: str) -> Heard | None:
+        """One press of the talk key, as the listener hears it: the audio
+        starts with the first word, with no silence before it."""
         audio = synthesize(text, tmp_path / "speech.wav")
-        recognizer = Recognizer(DataPaths().speech_model, phrases(), 16000)
-        heard = []
+        pieces = [recognizer.lead_in()]
         for start in range(0, len(audio), 8000):
-            result = recognizer.accept(audio[start:start + 8000])
-            if result is not None:
-                heard.append(result)
-        final = recognizer.finish()
-        return heard + ([final] if final is not None else [])
+            pieces.append(recognizer.accept(audio[start:start + 8000]))
+        pieces.append(recognizer.finish())
+        recognizer.reset()
+        return combine([p for p in pieces if p is not None])
 
-    for phrase in ("what do you see", "open gripper", "seek yellow", "stop"):
-        assert hear(phrase) == [Heard(phrase, unclear=False)], phrase
-    # Talk that isn't a command is not turned into one, and a command buried
-    # in other words is unclear, so it can't start a move.
-    assert hear("the weather is lovely this afternoon") == []
+    for phrase in ("what do you see", "how many red blocks are there", "go home",
+                   "end seek", "seek the blue blocks", "pick up the yellow ones",
+                   "clean up the table", "where is the blue block", "wave", "stop"):
+        heard = hear(phrase)
+        assert heard is not None and not heard.unclear, (phrase, heard)
+        assert parse(heard.text) == parse(phrase), (phrase, heard)
+    # Talk that isn't a command is at most unclear, so it can't start a move,
+    # and a command buried in other words is unclear too.
+    chatter = hear("the weather is lovely this afternoon")
+    assert chatter is None or chatter.unclear, chatter
     buried = hear("please go home now")
-    assert buried and all(heard.unclear for heard in buried), buried
+    assert buried is not None and buried.unclear, buried
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or shutil.which("say") is None,

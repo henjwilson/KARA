@@ -34,6 +34,13 @@ log = logging.getLogger(__name__)
 
 MOTION_TIMEOUT_S = 30.0
 HOME_TIMEOUT_S = 120.0
+# The wave: J5, the wrist joint just above the gripper, nods this far each
+# way from home, slowly, a few times.
+WAVE_JOINT = 4
+WAVE_DEG = 20.0
+WAVE_COUNT = 2
+WAVE_SPEED = 0.3
+WAVE_ACCEL = 0.3
 # How often a motion wait wakes to check for Stop.
 ABORT_POLL_S = 0.05
 STATUS_PERIOD_S = 0.25
@@ -245,6 +252,24 @@ class RobotWorker(threading.Thread):
                  if calibrate_joints else "Homing...")
         self.run_motion(lambda: self.rbt.home(calibrate=calibrate_joints), HOME_TIMEOUT_S)
         log.info("Home complete.")
+
+    def wave(self) -> None:
+        """Home, then nod the wrist up and down: home keeps the gripper clear
+        of the table whatever the arm was doing before."""
+        self.home()
+        start = self.rbt.angles()
+        if not start or not any(start):
+            raise Rejected("no joint angles to wave from")
+        log.info("Waving...")
+        for _ in range(WAVE_COUNT):
+            for offset in (WAVE_DEG, -WAVE_DEG):
+                angles = list(start)
+                angles[WAVE_JOINT] += offset
+                self.run_motion(lambda a=angles: self.rbt.move_j(
+                    a, speed=WAVE_SPEED, accel=WAVE_ACCEL, wait=False))
+        self.run_motion(lambda: self.rbt.move_j(list(start), speed=WAVE_SPEED,
+                                                accel=WAVE_ACCEL, wait=False))
+        log.info("Wave done.")
 
     # -- Connection, as jobs on this thread ---------------------------------
 

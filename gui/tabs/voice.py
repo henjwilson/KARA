@@ -88,9 +88,15 @@ class VoicePage(Page):
         self.model = label(name="muted")
         add_wide(grid, self.model)
 
-        grid = self.section("What you can say", advanced=True)
-        add_wide(grid, label(SAFETY, "muted"), 0)
+        grid = self.section("What you can say")
+        add_wide(grid, label(f"Hold {TALK_KEY} and talk naturally: similar wording works, "
+                             "and any color can be named.", "muted"), 0)
         for say, does in phrasebook():
+            add_row(grid, say, label(does, "muted"))
+
+        grid = self.section("More commands", advanced=True)
+        add_wide(grid, label(SAFETY, "muted"), 0)
+        for say, does in phrasebook(advanced=True):
             add_row(grid, say, label(does, "muted"))
         self.finish()
 
